@@ -1,12 +1,32 @@
 package ec.edu.upse.distribuidas.serviciopedidos;
 
-import org.junit.jupiter.api.Test;
-import org.springframework.boot.test.context.SpringBootTest;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@SpringBootTest(properties = "eureka.client.enabled=false")
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.web.servlet.MockMvc;
+
+// El puerto 1 no tiene ningún broker: las pruebas no dependen de un RabbitMQ local.
+@SpringBootTest(properties = {"eureka.client.enabled=false", "spring.rabbitmq.port=1"})
+@AutoConfigureMockMvc
 class ServicioPedidosApplicationTests {
+
+    @Autowired
+    private MockMvc mockMvc;
 
     @Test
     void contextLoads() {
+    }
+
+    @Test
+    void sinRabbitMqLaSaludSigueUp() throws Exception {
+        // El Gateway consulta este endpoint: si cayera con el broker, dejaría de enviar solicitudes.
+        mockMvc.perform(get("/actuator/health"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("UP"));
     }
 }

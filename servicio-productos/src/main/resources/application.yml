@@ -44,6 +44,11 @@ management:
     web:
       exposure:
         include: health
+  health:
+    # La caída de RabbitMQ no debe marcar el servicio como caído: el Gateway consulta
+    # /actuator/health y dejaría de enviarle solicitudes REST que no dependen del broker.
+    rabbit:
+      enabled: false
 
 # El identificador de correlación (X-Request-Id) aparece en cada línea de log.
 logging:
