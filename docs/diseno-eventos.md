@@ -129,6 +129,14 @@ Cada cola tiene además:
 - `<cola>.retry`: sin consumidores, con TTL de 5 s. Al vencer, devuelve el mensaje a `<cola>` por el exchange por defecto.
 - `<cola>.dlq`: recibe desde el exchange `saga.dlx` (direct) con la routing key `<cola>`.
 
+Argumentos de las colas (deben ser idénticos en Java y en Go; si difieren, RabbitMQ rechaza la declaración):
+
+| Cola | Argumentos |
+|---|---|
+| `<cola>` | `x-dead-letter-exchange=saga.dlx`, `x-dead-letter-routing-key=<cola>` |
+| `<cola>.retry` | `x-message-ttl=5000`, `x-dead-letter-exchange=""`, `x-dead-letter-routing-key=<cola>` |
+| `<cola>.dlq` | Ninguno |
+
 Cada servicio declara al arrancar la topología completa, con los mismos argumentos, para que las colas existan aunque su consumidor todavía no haya arrancado. Colas durables, mensajes persistentes, publisher confirms y publicación `mandatory`.
 
 ### ACK, reintentos y DLQ
