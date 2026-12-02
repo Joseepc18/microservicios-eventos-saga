@@ -27,6 +27,10 @@ flowchart LR
         replica2[("replica2<br/>solo lectura<br/>host 5434")]
     end
 
+    subgraph red_mensajeria["red_mensajeria"]
+        rabbit["rabbitmq<br/>AMQP host 5672<br/>administración host 15672<br/>(sin colas todavía)"]
+    end
+
     cliente -->|"HTTP /api/**"| gw
     gw -->|"lb://servicio-productos"| prod1
     gw -->|"lb://servicio-productos"| prod2
@@ -49,8 +53,9 @@ Cómo leerlo:
 - **Líneas punteadas:** descubrimiento. Cada aplicación se registra en Eureka y envía un latido cada 5 s. El Gateway y `servicio-pedidos` copian el registro cada 5 s y eligen la instancia con su copia local, por lo que Eureka no está en el camino de cada solicitud.
 - **Líneas gruesas:** escrituras y lecturas críticas, que van al primario.
 - **Líneas finas hacia las réplicas:** lecturas ordinarias (`@Transactional(readOnly = true)`), repartidas por turnos entre `replica1` y `replica2`. Si ninguna réplica está apta, el módulo las degrada al primario.
-- **Redes:** el Gateway y Eureka solo están en `red_app`; PostgreSQL solo en `red_datos`; los tres servicios de negocio están en las dos. Por eso el Gateway no puede llegar a la base de datos.
-- **Puertos:** los números "host" son los publicados en la máquina del usuario (los de las aplicaciones se cambian en `.env`; los de PostgreSQL están fijos en `docker-compose.yml`). Dentro de Compose, cada contenedor usa su puerto interno (el mismo número en las aplicaciones y `5432` en los tres nodos de PostgreSQL).
+- **Redes:** el Gateway y Eureka solo están en `red_app`; PostgreSQL solo en `red_datos`; RabbitMQ solo en `red_mensajeria`; los servicios de negocio están en las tres. Por eso el Gateway no puede llegar a la base de datos ni al broker.
+- **RabbitMQ:** aparece sin flechas porque ningún servicio publica ni consume mensajes todavía.
+- **Puertos:** los números "host" son los publicados en la máquina del usuario (los de las aplicaciones y RabbitMQ se cambian en `.env`; los de PostgreSQL están fijos en `docker-compose.yml`). Dentro de Compose, cada contenedor usa su puerto interno (el mismo número en las aplicaciones y `5432` en los tres nodos de PostgreSQL).
 
 | Componente | Nombre en Compose | Puerto en el host | Puerto interno |
 |---|---|---|---|
@@ -62,6 +67,8 @@ Cómo leerlo:
 | PostgreSQL primario | `primary` | 5432 | 5432 |
 | PostgreSQL réplica 1 | `replica1` | 5433 | 5432 |
 | PostgreSQL réplica 2 | `replica2` | 5434 | 5432 |
+| RabbitMQ (AMQP) | `rabbitmq` | 5672 (`RABBITMQ_PORT`) | 5672 |
+| RabbitMQ (administración) | `rabbitmq` | 15672 (`RABBITMQ_UI_PORT`) | 15672 |
 
 ## Enrutamiento de persistencia
 

@@ -1,6 +1,6 @@
 # Diseño de la arquitectura orientada a eventos
 
-Estado: **propuesta para revisión del equipo**. Nada de lo descrito aquí está implementado todavía. El contrato gRPC está en [`proto/pagos/v1/pagos.proto`](../proto/pagos/v1/pagos.proto).
+Estado: **propuesta para revisión del equipo**. De lo descrito aquí solo está implementada la infraestructura base (RabbitMQ en Compose, `pagos_db` con `pagos_app` y Spring AMQP en los servicios Java con su indicador de salud desactivado); no hay topología, mensajería, Saga, Outbox ni `servicio-pagos`. El contrato gRPC está en [`proto/pagos/v1/pagos.proto`](../proto/pagos/v1/pagos.proto).
 
 ## 1. Proceso de negocio
 
