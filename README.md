@@ -357,7 +357,11 @@ docker compose start rabbitmq    # lo recupera
 docker compose ps                # rabbitmq debe figurar (healthy)
 ```
 
-La caída del broker no cambia `/actuator/health` de los servicios Java (`management.health.rabbit.enabled=false`). `POST /pedidos` sigue respondiendo `202`: el comando queda pendiente en el outbox y se publica cuando el broker vuelve. Para ver los pendientes:\n\n```bash\ndocker compose exec primary sh -c 'psql -U "$POSTGRES_USER" -d pedidos_db -c "SELECT id, tipo, creado_en FROM outbox WHERE enviado_en IS NULL ORDER BY id;"'\n```
+La caída del broker no cambia `/actuator/health` de los servicios Java (`management.health.rabbit.enabled=false`). `POST /pedidos` sigue respondiendo `202`: el comando queda pendiente en el outbox y se publica cuando el broker vuelve. Para ver los pendientes:
+
+```bash
+docker compose exec primary sh -c 'psql -U "$POSTGRES_USER" -d pedidos_db -c "SELECT id, tipo, creado_en FROM outbox WHERE enviado_en IS NULL ORDER BY id;"'
+```
 
 ### Una réplica PostgreSQL
 
@@ -432,7 +436,8 @@ Ejemplos de todas las operaciones a través del Gateway, con casos de error y ve
 
 ## Limitaciones conocidas
 
-- Sin failover del primario PostgreSQL ni transacciones distribuidas: la consistencia entre servicios es eventual, mediante la Saga.\n- La Saga no tiene timeout y, hasta que existan sus otros dos participantes, los pedidos quedan en `PENDIENTE`.
+- Sin failover del primario PostgreSQL ni transacciones distribuidas: la consistencia entre servicios es eventual, mediante la Saga.
+- La Saga no tiene timeout y, hasta que existan sus otros dos participantes, los pedidos quedan en `PENDIENTE`.
 - El Gateway no tiene autenticación y Eureka es un servidor único, sin alta disponibilidad: es un laboratorio, no un despliegue de producción.
 - La replicación es asíncrona: una lectura ordinaria puede no ver una escritura reciente (por eso existen las lecturas críticas).
 - La retención de WAL por slots puede acumular espacio en el primario mientras una réplica está caída (tope: 1 GB).
