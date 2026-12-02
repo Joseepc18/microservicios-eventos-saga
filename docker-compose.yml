@@ -104,8 +104,8 @@ services:
       <<: [*eureka-client-env, *productos-db-env, *rabbitmq-env]
       SERVER_PORT: "8081"
       INSTANCE_ID: ${PRODUCTOS_1_INSTANCE_ID:-productos-1}
-      # Se anuncia el nombre del servicio (no la IP): el contenedor está en dos redes y
-      # una IP elegida al azar podría ser la de la red de datos, inalcanzable para el Gateway.
+      # Se anuncia el nombre del servicio (no la IP): el contenedor está en varias redes y
+      # una IP elegida al azar podría ser inalcanzable para el Gateway.
       EUREKA_INSTANCE_HOSTNAME: servicio-productos-1
     ports:
       - "${PRODUCTOS_1_PORT:-8081}:8081"

@@ -41,7 +41,7 @@ flowchart LR
         eureka["discovery-server<br/>Eureka<br/>host 8761"]
     end
 
-    subgraph negocio["Servicios de negocio<br/>(red_app y red_datos)"]
+    subgraph negocio["Servicios de negocio<br/>(red_app, red_datos y red_mensajeria)"]
         prod1["servicio-productos<br/>instancia 1: productos-1<br/>host 8081"]
         prod2["servicio-productos<br/>instancia 2: productos-2<br/>host 8082"]
         ped["servicio-pedidos<br/>pedidos-1<br/>host 8083"]
@@ -160,7 +160,7 @@ En PowerShell o CMD, el último comando es `copy .env.example .env`. El archivo 
 
 Todo se configura en el archivo `.env`, que se crea a partir de [`.env.example`](.env.example). Hay que reemplazar las claves de ejemplo; el resto de valores sirven tal cual.
 
-> Todas las claves son obligatorias: sin ellas `docker compose` se detiene con un mensaje como `Defina POSTGRES_PASSWORD en el archivo .env`. Use solo letras y números para evitar problemas de interpolación de Compose con caracteres como `$` o `#`. Quien ya tenga un `.env` debe agregarle las variables nuevas de `.env.example`.
+> Todas las claves son obligatorias: sin ellas `docker compose` se detiene con un mensaje como `Defina POSTGRES_PASSWORD en el archivo .env`. Use solo letras y números para evitar problemas de interpolación de Compose con caracteres como `$` o `#`. Quien ya tenga un `.env` debe agregarle las variables nuevas de `.env.example` y, si su entorno es anterior a `pagos_db`, [recrearlo desde cero](#reiniciar-desde-cero): sin eso todo arranca, pero la base no existe.
 
 ### PostgreSQL
 

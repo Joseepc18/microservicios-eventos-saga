@@ -15,7 +15,7 @@ flowchart LR
         eureka["discovery-server<br/>Eureka<br/>host 8761"]
     end
 
-    subgraph negocio["Servicios de negocio<br/>(red_app y red_datos)"]
+    subgraph negocio["Servicios de negocio<br/>(red_app, red_datos y red_mensajeria)"]
         prod1["servicio-productos<br/>instancia 1: productos-1<br/>host 8081"]
         prod2["servicio-productos<br/>instancia 2: productos-2<br/>host 8082"]
         ped["servicio-pedidos<br/>pedidos-1<br/>host 8083"]
