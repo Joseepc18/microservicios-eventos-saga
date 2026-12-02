@@ -5,11 +5,12 @@
 # solo lectura. Para mostrar por qué hace falta, pausa un momento el replay de WAL de las réplicas:
 # la lectura ordinaria del mismo pedido (GET /api/pedidos/{id}, en réplica) no lo encuentra y la
 # crítica sí.
-# Evidencia en docs/evidencias/P07.
+# Evidencia en actividad-anterior/evidencias/P07.
 #
-# Uso: scripts/p07-consistencia.sh [repeticiones]
+# Uso: actividad-anterior/scripts/p07-consistencia.sh [repeticiones]
 
-. "$(dirname "$0")/lib/comun.sh"
+. "$(dirname "$0")/../../scripts/lib/comun.sh"
+EVIDENCIAS_DIR=actividad-anterior/evidencias
 REPETICIONES=${1:-20}
 iniciar_evidencia P07 "Consistencia de lectura"
 

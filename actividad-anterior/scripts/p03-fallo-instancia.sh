@@ -18,8 +18,8 @@
 # hubiera terminado y detiene el sondeo de Eureka, para no dejar el sistema degradado.
 #
 # Uso:
-#   scripts/p03-fallo-instancia.sh
-#   MODO=stop scripts/p03-fallo-instancia.sh     # parada ordenada en lugar de terminación abrupta
+#   actividad-anterior/scripts/p03-fallo-instancia.sh
+#   MODO=stop actividad-anterior/scripts/p03-fallo-instancia.sh     # parada ordenada en lugar de terminación abrupta
 #
 # Variables de entorno (valores por defecto entre paréntesis):
 #   MODO            kill (abrupta, no se da de baja en Eureka) o stop (ordenada, sí se da de baja) (kill)
@@ -49,7 +49,7 @@ if [ -n "$SALIDA_ARG" ]; then
     *) SALIDA_ARG="$PWD/$SALIDA_ARG" ;;
   esac
 fi
-cd "$(dirname "$0")/.." || exit 2
+cd "$(dirname "$0")/../.." || exit 2
 
 MODO="${MODO:-kill}"
 SERVICIO="${SERVICIO:-servicio-productos-2}"

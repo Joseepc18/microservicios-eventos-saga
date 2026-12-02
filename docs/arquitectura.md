@@ -1,5 +1,7 @@
 # Arquitectura
 
+> Las referencias a pruebas P01-P08 corresponden a la [actividad anterior](../actividad-anterior/README.md), no a las pruebas del reto actual.
+
 ## Componentes
 
 | Componente | Cantidad | Responsabilidad |
@@ -18,7 +20,7 @@ Eureka administra el descubrimiento de microservicios. No administra las réplic
 1. **Dominio:** pedidos y productos. `servicio-pedidos` necesita validar y descontar stock de `servicio-productos`, lo que genera una comunicación real entre servicios por nombre lógico.
 2. **Base de datos por servicio:** un único clúster PostgreSQL (1 primario + 2 réplicas) con dos bases lógicas, `productos_db` y `pedidos_db`. Ningún servicio consulta las tablas del otro.
 3. **Enrutamiento de persistencia:** módulo común con `AbstractRoutingDataSource`. Escrituras al primario; lecturas ordinarias repartidas entre réplicas saludables; lecturas críticas posteriores a una escritura dirigidas al primario.
-4. **Sin failover automático** del primario ni transacciones distribuidas (fuera del alcance de la actividad).
+4. **Sin failover automático** del primario ni transacciones distribuidas (fuera del alcance de la actividad anterior).
 5. **Stack:** Java 21, Spring Boot 3.x, Spring Cloud, Maven multi-módulo.
 
 ## Módulos, nombres lógicos y versiones

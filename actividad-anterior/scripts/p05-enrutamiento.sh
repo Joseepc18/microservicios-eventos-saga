@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # P05 · Enrutamiento de base de datos.
 # Las escrituras de servicio-pedidos van al primario y las lecturas ordinarias (GET /pedidos)
-# se reparten entre replica1 y replica2. Evidencia en docs/evidencias/P05.
+# se reparten entre replica1 y replica2. Evidencia en actividad-anterior/evidencias/P05.
 #
 # Requiere el sistema levantado (docker compose up -d --build --wait).
-# Uso: scripts/p05-enrutamiento.sh [escrituras] [lecturas]
+# Uso: actividad-anterior/scripts/p05-enrutamiento.sh [escrituras] [lecturas]
 
-. "$(dirname "$0")/lib/comun.sh"
+. "$(dirname "$0")/../../scripts/lib/comun.sh"
+EVIDENCIAS_DIR=actividad-anterior/evidencias
 ESCRITURAS=${1:-4}
 LECTURAS=${2:-10}
 iniciar_evidencia P05 "Enrutamiento de base de datos"

@@ -1,14 +1,16 @@
-# Microservicios con descubrimiento dinámico, balanceo de carga y persistencia replicada
+# Microservicios orientados a eventos con Saga
 
 Proyecto de la asignatura **Aplicaciones Distribuidas** (Universidad Estatal Península de Santa Elena).
 
-Sistema de microservicios en Spring Boot con descubrimiento dinámico (Eureka), un único punto de entrada con balanceo de carga (Spring Cloud Gateway) y una capa PostgreSQL con un nodo primario y dos réplicas de lectura. Todo se levanta con Docker Compose.
+Reto para evolucionar un sistema de microservicios hacia una arquitectura orientada a eventos con RabbitMQ, Saga, Outbox y un servicio en Go con gRPC.
 
-> **Estado:** el sistema está completo e integrado y las pruebas P01-P08 tienen resultados en el informe. Queda un pendiente que se cierra aparte: el enlace del video (issue #15). Ver [Entregables y documentación](#entregables-y-documentación).
+El punto de partida es un sistema de microservicios en Spring Boot con descubrimiento dinámico (Eureka), un único punto de entrada con balanceo de carga (Spring Cloud Gateway) y una capa PostgreSQL con un nodo primario y dos réplicas de lectura. Todo se levanta con Docker Compose.
+
+> **Estado:** la parte orientada a eventos **todavía no está implementada**: no hay RabbitMQ, Saga, Outbox ni servicio en Go con gRPC. Lo que describe este README es el sistema base, construido en la [actividad anterior](actividad-anterior/README.md), donde los servicios se comunican por HTTP síncrono.
 
 ## Equipo
 
-| Integrante | Responsabilidad principal |
+| Integrante | Responsabilidad principal en el sistema base |
 |---|---|
 | Joseepc18 | Descubrimiento, Gateway e integración con Docker Compose |
 | DayronQV | Persistencia replicada y enrutamiento de lecturas y escrituras |
@@ -92,10 +94,11 @@ Dentro de la red de Compose cada contenedor usa su puerto interno (el mismo núm
 
 ```
 .
+├── actividad-anterior/  Plan, informe, evidencias y scripts P01-P08 de la actividad anterior
 ├── database/            Scripts de inicialización del primario y de las réplicas
-├── docs/                Arquitectura, diagramas, API, plan de trabajo, informe de pruebas y evidencias
+├── docs/                Arquitectura, diagramas, API y material de referencia
 ├── requests/            Colección de solicitudes HTTP (.http)
-├── scripts/             Scripts de las pruebas P02-P08 (y lib/ con funciones comunes)
+├── scripts/             Funciones comunes de los scripts de pruebas (lib/)
 ├── persistence-routing/ Librería compartida de enrutamiento de lecturas y escrituras
 ├── discovery-server/    Eureka Server
 ├── api-gateway/         Spring Cloud Gateway
@@ -114,7 +117,7 @@ Dentro de la red de Compose cada contenedor usa su puerto interno (el mismo núm
 | Docker con Compose v2 (`docker compose`) | Construir y ejecutar todo el sistema | En Windows y macOS, Docker Desktop. Se necesita una versión reciente de Compose (se usa `docker compose up --wait`); se desarrolló con Docker 29 y Compose 5 |
 | Conexión a Internet | La primera vez | Descarga las imágenes base, Maven y las dependencias. La primera construcción completa tarda unos 4 minutos (medido en Docker Desktop) |
 | Puertos libres: 8080-8083, 8761, 5432-5434 | Publicar los servicios en el host | Los de las aplicaciones se cambian en `.env`; los de PostgreSQL no |
-| Bash, `curl` y `awk` | Solo para los scripts de P02-P08 y los ejemplos con `curl` | En Windows, Git Bash (viene con Git for Windows) |
+| Bash, `curl` y `awk` | Solo para los scripts de pruebas y los ejemplos con `curl` | En Windows, Git Bash (viene con Git for Windows) |
 | Java 21 | Solo para compilar o probar **fuera de Docker** | No hace falta instalar Maven: el repositorio incluye Maven Wrapper (`mvnw`) |
 
 Para levantar el sistema no hace falta Java ni Maven en el equipo: las imágenes se compilan dentro de Docker.
@@ -136,8 +139,8 @@ Las versiones están definidas en el [`pom.xml`](pom.xml) de la raíz y en los `
 ## Instalación
 
 ```bash
-git clone https://github.com/Joseepc18/microservicios-eureka-gateway-pg.git
-cd microservicios-eureka-gateway-pg
+git clone https://github.com/Joseepc18/microservicios-eventos-saga.git
+cd microservicios-eventos-saga
 cp .env.example .env
 ```
 
@@ -275,7 +278,7 @@ No hay que cargar nada a mano.
 docker compose exec primary sh -c 'psql -U "$POSTGRES_USER" -d productos_db -c "SELECT * FROM producto;"'
 ```
 
-Las pruebas P02-P08 crean además productos y pedidos de prueba en cada ejecución.
+Los scripts de la [actividad anterior](actividad-anterior/README.md) crean además productos y pedidos de prueba en cada ejecución.
 
 ## Pruebas y compilación
 
@@ -297,44 +300,11 @@ java -jar discovery-server/target/discovery-server-*.jar
 docker build -f discovery-server/Dockerfile -t discovery-server .
 ```
 
-### Pruebas experimentales P01-P08
+### Pruebas experimentales P01-P10
 
-Los escenarios, los procedimientos y los resultados están en [docs/informe-pruebas.md](docs/informe-pruebas.md). Las evidencias de P01-P08 (salidas, registros y logs) están en [docs/evidencias/](docs/evidencias/).
+Las pruebas P01-P10 de este reto **todavía no están implementadas** (issues #8, #9 y #10). Cada una tendrá su script y su evidencia en `docs/evidencias/`.
 
-#### P01-P03 · Descubrimiento, balanceo y fallo de instancia
-
-P01 se hace con los comandos de verificación de [Verificar](#verificar) y los pasos de su sección del informe. P02 y P03 tienen script y requieren el sistema completo levantado; se ejecutan con Bash (en Windows, Git Bash):
-
-```bash
-scripts/p02-balanceo.sh            # 100 solicitudes por el Gateway y reparto por instancia (X-Instance-Id)
-scripts/p03-fallo-instancia.sh     # carga continua, termina servicio-productos-2 con kill y mide errores y tiempos
-MODO=stop scripts/p03-fallo-instancia.sh   # lo mismo con parada ordenada (docker compose stop)
-```
-
-`p02-balanceo.sh` envía un `curl` por solicitud, así que en Git Bash sobre Windows tarda unos minutos: es normal. P03 deja la instancia otra vez levantada al terminar, incluso si se interrumpe con Ctrl+C. Con los valores por defecto aplica 90 s de carga, más la recuperación; las variables (`DURACION`, `SERVICIO`, `URL_BASE`, `SALIDA`, etc.) están descritas en el encabezado de cada script y en el informe.
-
-#### P04 · Comunicación entre servicios
-
-Requiere el sistema completo levantado (`docker compose up -d --build --wait`) y se ejecuta desde la raíz del repositorio con Bash (en Windows, Git Bash):
-
-```bash
-scripts/p04-comunicacion.sh    # pedido por el Gateway → servicio-productos; errores 404, 409 y 503
-```
-
-Crea pedidos, sigue cada solicitud por su `X-Request-Id` en los logs de ambos servicios y detiene las dos instancias de `servicio-productos` para provocar el `503` (las vuelve a iniciar al terminar, incluso si el script falla). Guarda la salida y las trazas en `docs/evidencias/P04/`. Usa las mismas variables que los scripts de persistencia, más `EUREKA` para la URL de Eureka.
-
-#### P05-P08 · Persistencia
-
-Los scripts de P05-P08 requieren el sistema completo levantado y se ejecutan desde la raíz del repositorio con Bash (en Windows, Git Bash). Cada uno provoca su escenario, imprime el resultado (`PXX OK` o `PXX FALLA`) y guarda su salida y el log de enrutamiento de `servicio-pedidos` en `docs/evidencias/PXX/`. Ejecutarlos en este orden:
-
-```bash
-scripts/p05-enrutamiento.sh    # escrituras al primario, lecturas alternadas entre réplicas
-scripts/p06-fallo-replica.sh   # detiene replica1: las lecturas siguen por replica2 (la deja detenida)
-scripts/p07-consistencia.sh    # crear y consultar al instante con la lectura crítica (primario)
-scripts/p08-recuperacion.sh    # reinicia replica1: se pone al día y vuelve a la rotación
-```
-
-Usan `curl`, `docker compose` y el `.env` de la raíz. Si las variables están en otro archivo, se indica con `ENV_FILE=/ruta/al/archivo`. Si el Gateway no está en el puerto 8080, se indica con `GATEWAY_PORT`. P07 pausa unos segundos el replay de WAL de las réplicas para mostrar el retraso y lo reanuda siempre al terminar. Los scripts sobrescriben las evidencias de su carpeta.
+Las pruebas P01-P08 de la actividad anterior, con sus scripts, evidencias e informe, están en [actividad-anterior/](actividad-anterior/README.md). Usan otra numeración y no corresponden a las de este reto.
 
 ## Recuperación de componentes
 
@@ -352,7 +322,7 @@ docker compose restart servicio-pedidos      # reiniciar un servicio
 
 - Con la instancia detenida, el Gateway reparte las solicitudes entre las restantes. Los `GET` que lleguen a la instancia caída se reintentan en otra.
 - Con `docker compose stop`, la instancia avisa a Eureka y la marca `DOWN` a los ~2 s, y el Gateway deja de enviarle tráfico en pocos segundos. Eureka no la retira del registro de inmediato: sigue apareciendo hasta los ~25 s.
-- Si la instancia cae de forma abrupta (sin avisar, por ejemplo `docker compose kill servicio-productos-2`), Eureka la expulsa a los ~24-27 s, pero el Gateway deja de enviarle solicitudes en ~2 s gracias al health-check del LoadBalancer, que consulta `/actuator/health` de cada instancia cada 2 s. En P03 no hubo errores con este ajuste (sin él hubo entre 8 y 11 de ~130). Una escritura que caiga en la instancia en esos ~2 s puede fallar, y el cliente debe reintentarla (ver [docs/arquitectura.md](docs/arquitectura.md#eureka-configuración-y-tiempos-de-detección)).
+- Si la instancia cae de forma abrupta (sin avisar, por ejemplo `docker compose kill servicio-productos-2`), Eureka la expulsa a los ~24-27 s, pero el Gateway deja de enviarle solicitudes en ~2 s gracias al health-check del LoadBalancer, que consulta `/actuator/health` de cada instancia cada 2 s. En la prueba P03 de la [actividad anterior](actividad-anterior/informe-pruebas.md) no hubo errores con este ajuste (sin él hubo entre 8 y 11 de ~130). Una escritura que caiga en la instancia en esos ~2 s puede fallar, y el cliente debe reintentarla (ver [docs/arquitectura.md](docs/arquitectura.md#eureka-configuración-y-tiempos-de-detección)).
 - Los contenedores no tienen reinicio automático: una instancia caída hay que iniciarla con `docker compose start`.
 - Si `servicio-productos` no tiene ninguna instancia registrada, `servicio-pedidos` responde `503` al crear pedidos.
 
@@ -367,7 +337,7 @@ docker compose ps                           # replica1 debe figurar (healthy)
 docker compose exec primary sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT application_name, state, sent_lsn, replay_lsn FROM pg_stat_replication;"'
 ```
 
-`pg_stat_replication` debe mostrar `replica1` y `replica2` en estado `streaming`. La réplica recibe del primario el WAL que se generó mientras estaba detenida (lo conserva su slot de replicación) y el módulo la devuelve a la rotación cuando responde, sigue en recuperación y su retraso es aceptable: entre 3 y 12 s tras el arranque en P08. El estado se sigue con `docker compose logs servicio-pedidos | grep "DB health"`. [`scripts/p08-recuperacion.sh`](scripts/p08-recuperacion.sh) automatiza y documenta este procedimiento.
+`pg_stat_replication` debe mostrar `replica1` y `replica2` en estado `streaming`. La réplica recibe del primario el WAL que se generó mientras estaba detenida (lo conserva su slot de replicación) y el módulo la devuelve a la rotación cuando responde, sigue en recuperación y su retraso es aceptable: entre 3 y 12 s tras el arranque en la prueba P08 de la actividad anterior. El estado se sigue con `docker compose logs servicio-pedidos | grep "DB health"`. [`actividad-anterior/scripts/p08-recuperacion.sh`](actividad-anterior/scripts/p08-recuperacion.sh) automatiza y documenta este procedimiento.
 
 **Réplica irrecuperable.** Si el slot de la réplica se invalidó (`wal_status = lost`, por superar `max_slot_wal_keep_size = 1GB` mientras estaba caída), no puede ponerse al día y hay que reconstruirla. Se borra solo el volumen de esa réplica:
 
@@ -413,24 +383,17 @@ También es necesario si el entorno se creó antes de este esquema de bases y ro
 | README técnico y diagrama de arquitectura | Este archivo y [docs/diagrama-arquitectura.md](docs/diagrama-arquitectura.md) |
 | Arquitectura y decisiones de diseño | [docs/arquitectura.md](docs/arquitectura.md) |
 | API REST | [docs/api.md](docs/api.md) |
-| Informe de pruebas P01-P08 | [docs/informe-pruebas.md](docs/informe-pruebas.md) |
 | Colección de solicitudes | [requests/](requests/README.md) |
-| Video demostrativo | Ver más abajo |
 | Librería de persistencia | [persistence-routing/README.md](persistence-routing/README.md) |
-| Plan de trabajo | [docs/plan-de-trabajo.md](docs/plan-de-trabajo.md) |
 | Material de referencia | [Pruebas de replicación PostgreSQL](docs/referencia/pg-pruebas-replicacion.md) y [Replicación y sincronización en PostgreSQL](docs/referencia/replicacion-y-sincronizacion.md) |
+| Actividad anterior (plan, informe P01-P08, evidencias y scripts) | [actividad-anterior/](actividad-anterior/README.md) |
+| PDF, video y participación | Pendiente (issue #12) |
 
-### Informe de pruebas
-
-P01-P08 están ejecutadas y documentadas, con evidencias en [docs/evidencias/](docs/evidencias/). El informe incluye un resumen de los ocho escenarios, las limitaciones observadas y las mejoras posibles.
+Estos documentos describen el sistema base; lo relativo a la arquitectura orientada a eventos se agregará a medida que se implemente.
 
 ### Colección de solicitudes
 
 Ejemplos de todas las operaciones a través del Gateway, con casos de error y verificación del sistema, en [requests/](requests/README.md). Son archivos `.http` que se usan con VS Code (extensión REST Client) o con IntelliJ. La documentación de cada operación está en [docs/api.md](docs/api.md).
-
-### Video demostrativo
-
-**Pendiente:** el enlace público se agrega al cerrar la issue #15. Enlace: _por agregar_.
 
 ## Limitaciones conocidas
 
@@ -438,9 +401,9 @@ Ejemplos de todas las operaciones a través del Gateway, con casos de error y ve
 - El Gateway no tiene autenticación y Eureka es un servidor único, sin alta disponibilidad: es un laboratorio, no un despliegue de producción.
 - La replicación es asíncrona: una lectura ordinaria puede no ver una escritura reciente (por eso existen las lecturas críticas).
 - La retención de WAL por slots puede acumular espacio en el primario mientras una réplica está caída (tope: 1 GB).
-- Si una instancia de servicio se cae sin avisar, el Gateway deja de elegirla en ~2 s (health-check); en ese intervalo una escritura dirigida a ella puede fallar (P03). `servicio-pedidos` no usa health-check: en sus llamadas a `servicio-productos` solo reintenta los `GET`.
+- Si una instancia de servicio se cae sin avisar, el Gateway deja de elegirla en ~2 s (health-check); en ese intervalo una escritura dirigida a ella puede fallar (P03 de la actividad anterior). `servicio-pedidos` no usa health-check: en sus llamadas a `servicio-productos` solo reintenta los `GET`.
 
-El detalle y los casos observados están en [docs/arquitectura.md](docs/arquitectura.md), [docs/api.md](docs/api.md#limitación-sin-transacciones-distribuidas) y la sección *Limitaciones observadas* de [docs/informe-pruebas.md](docs/informe-pruebas.md).
+El detalle y los casos observados están en [docs/arquitectura.md](docs/arquitectura.md), [docs/api.md](docs/api.md#limitación-sin-transacciones-distribuidas) y la sección *Limitaciones observadas* del [informe de la actividad anterior](actividad-anterior/informe-pruebas.md).
 
 ## Colaboración
 

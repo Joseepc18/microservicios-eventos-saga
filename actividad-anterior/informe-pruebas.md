@@ -42,18 +42,18 @@ Todos los escenarios se ejecutaron sobre el sistema real en Docker Compose. P04 
   - `/actuator/gateway/routes` devolvió dos rutas: `servicio-productos` (`/api/productos/**` → `lb://servicio-productos`) y `servicio-pedidos` (`/api/pedidos/**` → `lb://servicio-pedidos`), con el filtro `Retry` solo para `GET` (2 reintentos) y `StripPrefix`.
   - Las tres solicitudes funcionales respondieron `200`. `GET /api/productos/1` devolvió el producto de ejemplo (Laptop 14 pulgadas) con `X-Instance-Id: productos-2`; `GET /api/productos`, `X-Instance-Id: productos-1`; `GET /api/pedidos`, `X-Instance-Id: pedidos-1` y `[]`. Cuatro `GET /api/productos/1` seguidos respondieron `productos-2`, `productos-1`, `productos-2`, `productos-1`.
   - El log del Gateway muestra el destino de cada solicitud resuelto por nombre: por ejemplo `route=servicio-productos target=servicio-productos-2:8082 instanceId=productos-2 status=200` y `route=servicio-pedidos target=servicio-pedidos:8083 instanceId=pedidos-1 status=200`.
-- **Evidencia:** [`docs/evidencias/P01/`](evidencias/P01/): `01-compose-ps.txt` (contenedores `healthy`), `02-eureka-health.txt`, `03-eureka-apps-json.txt` (respuesta JSON completa de `/eureka/apps`), `04-eureka-instancias.txt` (extracto: una línea por instancia), `05-eureka-dashboard.txt` (líneas del dashboard), `06-gateway-routes.txt`, `07-solicitudes-gateway.txt` (cabeceras y cuerpos de las solicitudes) y `08-gateway-log.txt`. En `01-compose-ps.txt` (y en las salidas de P03 que muestran nombres de contenedor) se normalizó el prefijo del nombre del proyecto de Compose a `microservicios-eureka-gateway-pg-`: durante las pruebas el proyecto se llamaba como la carpeta de trabajo temporal. Es lo único que se cambió respecto a la salida original.
+- **Evidencia:** [`actividad-anterior/evidencias/P01/`](evidencias/P01/): `01-compose-ps.txt` (contenedores `healthy`), `02-eureka-health.txt`, `03-eureka-apps-json.txt` (respuesta JSON completa de `/eureka/apps`), `04-eureka-instancias.txt` (extracto: una línea por instancia), `05-eureka-dashboard.txt` (líneas del dashboard), `06-gateway-routes.txt`, `07-solicitudes-gateway.txt` (cabeceras y cuerpos de las solicitudes) y `08-gateway-log.txt`. En `01-compose-ps.txt` (y en las salidas de P03 que muestran nombres de contenedor) se normalizó el prefijo del nombre del proyecto de Compose a `microservicios-eureka-gateway-pg-`: durante las pruebas el proyecto se llamaba como la carpeta de trabajo temporal. Es lo único que se cambió respecto a la salida original.
 - **Análisis:** el Gateway nunca usa una dirección fija: las rutas son `lb://nombre-lógico` y es Eureka quien dice qué instancias hay detrás de cada nombre, de modo que ambas instancias de productos respondieron a la misma URL (`/api/productos`) sin que el cliente supiera cuál era cuál. El `instanceId` (`servicio-productos:productos-1/2`) y el header `X-Instance-Id` permiten distinguirlas. Las instancias de productos anuncian en Eureka su nombre de host (`servicio-productos-1/2`) y no su IP: la IP que registra Eureka (172.21.0.x) es de otra subred que la del Gateway (172.22.0.x), así que el Gateway las alcanza por nombre (decisión ya comentada en `docker-compose.yml`). Esta prueba solo cubre el registro y la localización; el reparto de carga se mide en P02.
 
 ## P02 · Balanceo HTTP (Joseepc18)
 
 - **Objetivo:** ejecutar al menos 100 solicitudes contra un servicio con dos instancias y registrar qué instancia responde cada una.
-- **Procedimiento:** con el sistema levantado, ejecutar [`scripts/p02-balanceo.sh`](../scripts/p02-balanceo.sh). El script envía `N` solicitudes `GET` al Gateway (una tras otra), lee el header `X-Instance-Id` de cada respuesta y cuenta por instancia y por código HTTP.
+- **Procedimiento:** con el sistema levantado, ejecutar [`actividad-anterior/scripts/p02-balanceo.sh`](scripts/p02-balanceo.sh). El script envía `N` solicitudes `GET` al Gateway (una tras otra), lee el header `X-Instance-Id` de cada respuesta y cuenta por instancia y por código HTTP.
 
   ```bash
-  scripts/p02-balanceo.sh                       # 100 solicitudes a http://127.0.0.1:8080/api/productos
-  scripts/p02-balanceo.sh 300 http://127.0.0.1:8080 /api/productos/1   # cantidad, URL base y ruta
-  DETALLE=0 scripts/p02-balanceo.sh 300         # solo el resumen (sin una línea por solicitud)
+  actividad-anterior/scripts/p02-balanceo.sh                       # 100 solicitudes a http://127.0.0.1:8080/api/productos
+  actividad-anterior/scripts/p02-balanceo.sh 300 http://127.0.0.1:8080 /api/productos/1   # cantidad, URL base y ruta
+  DETALLE=0 actividad-anterior/scripts/p02-balanceo.sh 300         # solo el resumen (sin una línea por solicitud)
   ```
 
   Parámetros: cantidad, URL base y ruta (argumentos o variables `CANTIDAD`, `URL_BASE`, `RUTA`); `PAUSA` (segundos entre solicitudes) y `DETALLE`. Termina con código 0 si todas fueron `2xx`. Requiere `bash` y `curl`. Se ejecutaron dos corridas: 100 solicitudes a `/api/productos` (la prueba pedida) y 300 a `/api/productos/1` para comprobar el parámetro de cantidad.
@@ -66,13 +66,13 @@ Todos los escenarios se ejecutaron sobre el sistema real en Docker Compose. P04 
   | 300 × `GET /api/productos/1` | 300 | 300 | 0 | 149 (49.7 %) | 151 (50.3 %) |
 
   En la corrida de 100, el patrón por solicitud fue casi una alternancia estricta (`productos-1`, `productos-2`, `productos-1`, …) con seis ocasiones en las que `productos-2` respondió dos veces seguidas. El log del Gateway coincide con lo contado por el cliente (por destino y código `200`; incluye además las 6 solicitudes de P01 hechas antes (1 a `/api/productos` y 5 a `/api/productos/1`), ver `p02-gateway-log.txt`).
-- **Evidencia:** [`docs/evidencias/P02/`](evidencias/P02/): `p02-salida-completa.txt` (salida íntegra de la corrida de 100, con una línea por solicitud: número, código, instancia y milisegundos), `p02-300-solicitudes-resumen.txt` (resumen de la corrida de 300) y `p02-gateway-log.txt` (recuento del log del Gateway por destino y estado).
+- **Evidencia:** [`actividad-anterior/evidencias/P02/`](evidencias/P02/): `p02-salida-completa.txt` (salida íntegra de la corrida de 100, con una línea por solicitud: número, código, instancia y milisegundos), `p02-300-solicitudes-resumen.txt` (resumen de la corrida de 300) y `p02-gateway-log.txt` (recuento del log del Gateway por destino y estado).
 - **Análisis:** el reparto es el esperado para un round-robin: ~50 % a cada instancia, sin errores. Los pequeños desvíos (47/53 con 100 solicitudes) vienen de las ocasiones en que una misma instancia respondió dos veces seguidas; no se investigó su causa exacta, aunque es compatible con que el LoadBalancer renueve su lista de instancias cada 5 s (`spring.cloud.loadbalancer.cache.ttl`, ver `docs/arquitectura.md`). Con más solicitudes el reparto converge (49.7 / 50.3 %). La latencia por solicitud fue de 12 a 159 ms (casi siempre 20–40 ms); el script tardó unos 0.4 s por solicitud en total porque cada iteración lanza varios procesos (`curl`, `grep`, etc.) en Git Bash sobre Windows: es costo del script, no del servicio.
 
 ## P03 · Fallo de instancia (Joseepc18)
 
 - **Objetivo:** detener una instancia y comprobar que el sistema continúa atendiendo solicitudes con la otra.
-- **Procedimiento:** con el sistema levantado, ejecutar [`scripts/p03-fallo-instancia.sh`](../scripts/p03-fallo-instancia.sh), que hace lo siguiente en un solo comando:
+- **Procedimiento:** con el sistema levantado, ejecutar [`actividad-anterior/scripts/p03-fallo-instancia.sh`](scripts/p03-fallo-instancia.sh), que hace lo siguiente en un solo comando:
   1. Comprueba que el Gateway responde y que `servicio-productos:productos-2` está `UP` en Eureka.
   2. Genera carga continua de `GET /api/productos` por el Gateway (una solicitud cada 200 ms, lanzadas sin esperar a que termine la anterior) durante 90 s.
   3. En el segundo 20 ejecuta `docker compose kill servicio-productos-2` (terminación abrupta: el proceso no avisa a Eureka). Una vez cada segundo consulta el **registro** de Eureka para saber cuándo la expulsa.
@@ -80,9 +80,9 @@ Todos los escenarios se ejecutaron sobre el sistema real en Docker Compose. P04 
   5. Ejecuta `docker compose start servicio-productos-2` y mide cuánto tarda en volver a `UP` en Eureka y en volver a responder por el Gateway; después envía 30 solicitudes más para ver el reparto.
 
   ```bash
-  scripts/p03-fallo-instancia.sh                          # terminación abrupta (kill), 90 s de carga
-  MODO=stop DURACION=60 FALLO_EN=15 VENTANA_DURANTE=30 scripts/p03-fallo-instancia.sh   # parada ordenada
-  SALIDA=docs/evidencias/P03/corrida SERVICIO=servicio-productos-1 INSTANCIA=productos-1 scripts/p03-fallo-instancia.sh
+  actividad-anterior/scripts/p03-fallo-instancia.sh                          # terminación abrupta (kill), 90 s de carga
+  MODO=stop DURACION=60 FALLO_EN=15 VENTANA_DURANTE=30 actividad-anterior/scripts/p03-fallo-instancia.sh   # parada ordenada
+  SALIDA=actividad-anterior/evidencias/P03/corrida SERVICIO=servicio-productos-1 INSTANCIA=productos-1 actividad-anterior/scripts/p03-fallo-instancia.sh
   ```
 
   Variables: `MODO` (`kill`/`stop`), `DURACION`, `FALLO_EN`, `INTERVALO_MS`, `VENTANA_DURANTE`, `SERVICIO`, `INSTANCIA`, `URL_BASE`, `EUREKA_URL`, `SALIDA` (carpeta con el detalle por solicitud). Requiere `bash`, `curl`, `awk`, `date` de GNU y `docker compose`; deja la instancia otra vez levantada. Se ejecutó **tres veces con `kill`** (para ver la variación entre corridas) y **una con `stop`**, que es la parada ordenada y se comporta distinto.
@@ -113,7 +113,7 @@ Todos los escenarios se ejecutaron sobre el sistema real en Docker Compose. P04 
   *Recuperación (`docker compose start`), tres corridas con `kill` y una con `stop`:* la instancia volvió a figurar `UP` en Eureka a los 15.0 / 18.6 / 20.9 s (kill) y 19.0 s (stop) del comando; volvió a responder por el Gateway a los 22.1 / 19.4 / 27.6 s (kill) y 25.6 s (stop); y en las 30 solicitudes posteriores, todas `200`, el reparto fue 16/14, 15/15, 15/15 y 15/15 entre `productos-1` y `productos-2`.
 
   *Parada ordenada (`docker compose stop`, 60 s de carga, fallo en t≈15.2 s):* 51 solicitudes antes, 101 durante y 48 después, **todas `200`, cero errores**. Eureka la marcó `DOWN` a los +1.7 s; hubo 6 solicitudes lentas (rescatadas por reintento) entre +2.3 y +5.2 s, y desde entonces todo fue a `productos-1` (salvo una respuesta de `productos-2` en los primeros 0.5 s). Sin embargo, Eureka la retiró del registro recién a los +25.4 s (el servidor lo registra como `expired lease`, no como baja inmediata).
-- **Evidencia:** [`docs/evidencias/P03/`](evidencias/P03/). Cada corrida (`corrida1-kill/`, `corrida2-kill/`, `corrida3-kill/`, `stop/`) contiene `resumen.txt` (salida completa del script), `solicitudes.txt` (una línea por solicitud: instante en ms desde el inicio, código, `X-Instance-Id`, latencia en ms), `eureka.txt` (estado de la instancia en el registro cada ~1 s), `gateway.txt` (líneas del log del Gateway durante la prueba), `posterior.txt` y `docker-fallo.txt`. Además: `eureka-server-log-productos-2.txt` (log del servidor Eureka y de la instancia al apagarse) y `analisis-rescatadas-corridas-1-2.txt` / `corrida1-kill/analisis-latencias.txt` (las corridas 1 y 2 se hicieron con una versión anterior del script que aún no calculaba las solicitudes rescatadas ni las latencias por fase; esas cifras se obtuvieron después con `awk` sobre sus `solicitudes.txt`, y la corrida 3 y `stop` ya las calculó el script).
+- **Evidencia:** [`actividad-anterior/evidencias/P03/`](evidencias/P03/). Cada corrida (`corrida1-kill/`, `corrida2-kill/`, `corrida3-kill/`, `stop/`) contiene `resumen.txt` (salida completa del script), `solicitudes.txt` (una línea por solicitud: instante en ms desde el inicio, código, `X-Instance-Id`, latencia en ms), `eureka.txt` (estado de la instancia en el registro cada ~1 s), `gateway.txt` (líneas del log del Gateway durante la prueba), `posterior.txt` y `docker-fallo.txt`. Además: `eureka-server-log-productos-2.txt` (log del servidor Eureka y de la instancia al apagarse) y `analisis-rescatadas-corridas-1-2.txt` / `corrida1-kill/analisis-latencias.txt` (las corridas 1 y 2 se hicieron con una versión anterior del script que aún no calculaba las solicitudes rescatadas ni las latencias por fase; esas cifras se obtuvieron después con `awk` sobre sus `solicitudes.txt`, y la corrida 3 y `stop` ya las calculó el script).
 - **Análisis:**
   - **Por qué hay errores transitorios.** Al matar el proceso, Eureka no se entera hasta que vence su lease (10 s configurados; en la práctica Eureka la retiró del registro entre +24.5 y +27.4 s) y el Gateway conserva la instancia en su lista un rato más. Durante ese tiempo el LoadBalancer sigue eligiendo `productos-2` en ~la mitad de las solicitudes y la conexión no responde: cada intento espera el timeout de conexión de 2 s. Con 2 reintentos y esperas de 50 y 100 ms, una solicitud cuyos tres intentos caen en la instancia caída tarda 2 + 0.05 + 2 + 0.1 + 2 ≈ 6.15 s y termina en `500`: es lo que se midió (6.17–6.30 s). Si el reintento cae en `productos-1`, la solicitud se recupera pero tarda ~2 s más (una instancia caída en el primer intento) o ~4.2 s (dos): las 40–46 solicitudes "lentas" exitosas de cada corrida. Es decir, el reintento rescató entre el 78 % y el 85 % (44 de 53, 46 de 54 y 40 de 51) de las solicitudes que primero cayeron en la instancia caída, pero no todas. Que un reintento vuelva a caer en la instancia caída es esperable con carga concurrente: no se verificó la causa, pero es compatible con que las solicitudes en vuelo compartan el mismo contador del round-robin y su reintento no avance de forma estricta hacia la otra instancia.
   - **Los tiempos coinciden con lo documentado.** Eureka expulsó la instancia a los +24.5, +27.4 y +25.8 s (documentado: ~24 s; el rango observado es algo mayor, de 24.5 a 27.4 s, con el muestreo de 1 s incluido). El Gateway siguió eligiendo la instancia caída hasta +30.3–30.7 s (última solicitud rescatada), dentro de los ~35 s de peor caso. Los errores terminaron antes (+22.4 a +26.7 s) porque para fallar hacen falta tres intentos seguidos en la instancia caída; los rescates por reintento duraron hasta el final de la ventana. En resumen: el último error ocurrió entre +22.4 y +26.7 s y el Gateway dejó de elegir la instancia caída, como máximo, a los +30.7 s. El primer error apareció entre +0.9 y +8.5 s: depende del azar de qué solicitudes caen en la instancia caída, y el comando `kill` mismo tarda 2–3 s en volver.
@@ -127,7 +127,7 @@ Todos los escenarios se ejecutaron sobre el sistema real en Docker Compose. P04 
 ## P04 · Comunicación entre servicios (LuisAnchundia)
 
 - **Objetivo:** ejecutar una operación de negocio que requiera una llamada real de un microservicio a otro mediante descubrimiento dinámico.
-- **Procedimiento:** con el sistema completo levantado, ejecutar `scripts/p04-comunicacion.sh`. La operación es crear un pedido: `servicio-pedidos` consulta el producto en `servicio-productos` (`GET /productos/{id}`) y descuenta su stock (`PATCH /productos/{id}/stock`) llamándolo por su nombre lógico de Eureka (`http://servicio-productos`), sin direcciones fijas. El script:
+- **Procedimiento:** con el sistema completo levantado, ejecutar `actividad-anterior/scripts/p04-comunicacion.sh`. La operación es crear un pedido: `servicio-pedidos` consulta el producto en `servicio-productos` (`GET /productos/{id}`) y descuenta su stock (`PATCH /productos/{id}/stock`) llamándolo por su nombre lógico de Eureka (`http://servicio-productos`), sin direcciones fijas. El script:
   1. comprueba que los servicios están `healthy` y que Eureka tiene registradas las dos instancias de `servicio-productos`;
   2. **caso correcto:** crea un producto (precio 20.00, stock 10) y un pedido de 3 unidades por el Gateway con `X-Request-Id: p04-ok-1`; comprueba el total y el stock restante, y sigue ese identificador en los logs de ambos servicios;
   3. **producto inexistente:** pide el producto 999999;
@@ -161,7 +161,7 @@ Todos los escenarios se ejecutaron sobre el sistema real en Docker Compose. P04 
 ## P05 · Enrutamiento de base de datos (DayronQV)
 
 - **Objetivo:** demostrar que las escrituras usan el primario y las consultas ordinarias se distribuyen entre las dos réplicas.
-- **Procedimiento:** con el sistema levantado, ejecutar `scripts/p05-enrutamiento.sh`. El script:
+- **Procedimiento:** con el sistema levantado, ejecutar `actividad-anterior/scripts/p05-enrutamiento.sh`. El script:
   1. muestra el rol de cada nodo (`pg_is_in_recovery()`) y el estado de `pg_stat_replication`;
   2. crea un producto y 4 pedidos por el Gateway (`POST /api/pedidos`), que son escrituras;
   3. hace 10 lecturas ordinarias `GET /api/pedidos` (`@Transactional(readOnly = true)`);
@@ -188,7 +188,7 @@ Todos los escenarios se ejecutaron sobre el sistema real en Docker Compose. P04 
 ## P06 · Fallo de réplica PostgreSQL (DayronQV)
 
 - **Objetivo:** detener una réplica y comprobar que las consultas continúan mediante la réplica restante.
-- **Procedimiento:** ejecutar `scripts/p06-fallo-replica.sh`. El script:
+- **Procedimiento:** ejecutar `actividad-anterior/scripts/p06-fallo-replica.sh`. El script:
   1. comprueba que las dos réplicas están en la rotación (4 lecturas previas);
   2. ejecuta `docker compose stop replica1` y muestra `docker compose ps -a`;
   3. hace 30 lecturas `GET /api/pedidos`, una por segundo, y registra el código, el tiempo y el nodo de cada una;
@@ -217,7 +217,7 @@ Todos los escenarios se ejecutaron sobre el sistema real en Docker Compose. P04 
 ## P07 · Consistencia de lectura (DayronQV)
 
 - **Objetivo:** crear un registro y consultarlo inmediatamente mediante una operación crítica dirigida al primario.
-- **Procedimiento:** ejecutar `scripts/p07-consistencia.sh`.
+- **Procedimiento:** ejecutar `actividad-anterior/scripts/p07-consistencia.sh`.
   1. **Escritura y lectura crítica, 20 veces:** crear un pedido (`POST /api/pedidos`) y consultarlo en ese mismo instante con `GET /api/pedidos/{id}?consistencia=fuerte`. Esa consulta es la lectura crítica de `servicio-pedidos` (`PedidoService.obtenerDesdePrimario`, con `@ReadFromPrimary`).
   2. **Contraste:** pausar el replay de WAL en las réplicas en marcha (`pg_wal_replay_pause()`) para provocar retraso. Crear un pedido y consultarlo con la lectura crítica y con la ordinaria del mismo pedido (`GET /api/pedidos/{id}`, en réplica). Después, reanudar el replay (`pg_wal_replay_resume()`) y repetir la lectura ordinaria.
 
@@ -247,7 +247,7 @@ Todos los escenarios se ejecutaron sobre el sistema real en Docker Compose. P04 
 ## P08 · Recuperación de réplica (DayronQV)
 
 - **Objetivo:** reiniciar la réplica detenida, comprobar su recuperación y verificar que vuelve a participar en las consultas.
-- **Procedimiento:** ejecutar `scripts/p08-recuperacion.sh`. Si `replica1` está en marcha, el script la detiene primero. Después:
+- **Procedimiento:** ejecutar `actividad-anterior/scripts/p08-recuperacion.sh`. Si `replica1` está en marcha, el script la detiene primero. Después:
   1. con `replica1` detenida, crea 5 pedidos y muestra el WAL que retiene su slot en el primario;
   2. ejecuta `docker compose start replica1` y hace lecturas hasta que `replica1` atiende una;
   3. consulta `pg_stat_replication`, `pg_replication_slots` y, en `replica1`, el estado del receptor de WAL y los 5 pedidos;
@@ -279,7 +279,7 @@ Todos los escenarios se ejecutaron sobre el sistema real en Docker Compose. P04 
 
 - **Errores transitorios al caer una instancia sin avisar (P03, `kill`):** sin health-check hubo 8 a 11 solicitudes `500` de ~130 (6 a 9 %) en los ~27 s siguientes al fallo: cada una agotaba tres intentos de 2 s contra la instancia caída. Con el health-check del LoadBalancer (cada 2 s) no hubo ningún error: solo la primera solicitud tras la caída esperó un timeout de conexión antes de pasar a la otra instancia. Las escrituras (`POST`, `PUT`, `PATCH`) que caigan en la instancia caída dentro de esos ~2 s siguen fallando, porque no se reintentan.
 - **Ventana de detección:** Eureka retiró la instancia a los 24,5 a 27,4 s. Sin health-check, el Gateway siguió eligiéndola hasta ~30,7 s; con health-check, hasta ~1,2 s.
-- **Las escrituras no se reintentan:** P03 solo usó `GET`. Un `POST`, `PUT` o `PATCH` que caiga en la instancia caída falla y el cliente debe reintentarlo (ver [arquitectura](arquitectura.md#gateway-rutas-y-balanceo)).
+- **Las escrituras no se reintentan:** P03 solo usó `GET`. Un `POST`, `PUT` o `PATCH` que caiga en la instancia caída falla y el cliente debe reintentarlo (ver [arquitectura](../docs/arquitectura.md#gateway-rutas-y-balanceo)).
 - **Parada ordenada y registro:** con `docker compose stop` la instancia queda `DOWN` a los ~2 s y el Gateway deja de usarla, pero Eureka la retira del registro más tarde: a los ~25 s en P03 y antes de 21 s en P04 (con las dos instancias detenidas). No se investigó la causa.
 - **Recuperación:** una instancia que vuelve tarda 15 a 21 s en figurar `UP` y 19 a 28 s en recibir tráfico.
 - **Reparto no estrictamente igual:** 47 / 53 con 100 solicitudes (converge a 49,7 / 50,3 con 300). No se investigó la causa.
@@ -288,8 +288,8 @@ Todos los escenarios se ejecutaron sobre el sistema real en Docker Compose. P04 
 
 ### Comunicación entre servicios (P04)
 
-- **Sin transacciones distribuidas:** `servicio-pedidos` descuenta el stock en `servicio-productos` antes de guardar el pedido en su propia base. Si el guardado falla después de descontar, el stock queda descontado sin pedido (se registra un `ERROR` y la corrección es manual). Si el `PATCH` de stock agota el tiempo, el resultado es incierto: `servicio-productos` pudo descontar y `servicio-pedidos` responde `503` sin crear el pedido. P04 no provocó estos fallos; el comportamiento esperado está en [docs/api.md](api.md#limitación-sin-transacciones-distribuidas).
-- **Cancelar con `servicio-productos` caído:** cancelar un pedido repone su stock con una llamada a `servicio-productos`. Si no responde, el pedido vuelve a `CREADO` y se responde `503`. Si la llamada agota el tiempo después de reponer, un reintento de la cancelación podría reponer dos veces (ver [docs/api.md](api.md#limitación-sin-transacciones-distribuidas)).
+- **Sin transacciones distribuidas:** `servicio-pedidos` descuenta el stock en `servicio-productos` antes de guardar el pedido en su propia base. Si el guardado falla después de descontar, el stock queda descontado sin pedido (se registra un `ERROR` y la corrección es manual). Si el `PATCH` de stock agota el tiempo, el resultado es incierto: `servicio-productos` pudo descontar y `servicio-pedidos` responde `503` sin crear el pedido. P04 no provocó estos fallos; el comportamiento esperado está en [docs/api.md](../docs/api.md#limitación-sin-transacciones-distribuidas).
+- **Cancelar con `servicio-productos` caído:** cancelar un pedido repone su stock con una llamada a `servicio-productos`. Si no responde, el pedido vuelve a `CREADO` y se responde `503`. Si la llamada agota el tiempo después de reponer, un reintento de la cancelación podría reponer dos veces (ver [docs/api.md](../docs/api.md#limitación-sin-transacciones-distribuidas)).
 - **Verificación previa con datos atrasados:** `servicio-pedidos` consulta el producto con un `GET` que atiende una réplica. Si está atrasada, podría rechazar un pedido que sí tenía stock, o no ver un producto recién creado (por eso el script de P04 espera 2 s tras crearlo). El `PATCH` de stock va al primario y es la validación definitiva, así que no se vende más de lo que hay.
 - **`503` lento al principio:** justo después de detener `servicio-productos`, el LoadBalancer aún conserva sus instancias y la consulta del producto prueba las dos instancias (la segunda por el reintento) y la respuesta tarda ~4 s (4,04 s en P04); cuando el registro ya no las tiene, responde al instante. Con una sola instancia caída, el reintento evita el error en la consulta, pero el `PATCH` de stock no se reintenta: si cae en la instancia caída, el cliente debe reintentar el pedido.
 
@@ -304,7 +304,7 @@ Todos los escenarios se ejecutaron sobre el sistema real en Docker Compose. P04 
 - **Retención de WAL:**
   - Mientras una réplica está detenida, su slot obliga al primario a conservar el WAL que no recibió (22 kB en P08, con 5 pedidos).
   - Con mucha actividad o una caída larga, el WAL crece en el disco del primario. Por eso se limita con `max_slot_wal_keep_size = 1GB`.
-  - Si una réplica supera ese tope, su slot pasa a `lost` y hay que reconstruirla (ver [arquitectura](arquitectura.md#retención-de-wal-slots-de-replicación)).
+  - Si una réplica supera ese tope, su slot pasa a `lost` y hay que reconstruirla (ver [arquitectura](../docs/arquitectura.md#retención-de-wal-slots-de-replicación)).
 - **Primera lectura tras una caída:** la lectura a la que le toca la réplica caída puede esperar hasta el `connection-timeout` del pool (3 s en P06) antes de excluirla. No falla, pero tarda.
 - **Ventana de detección:** entre la caída y la exclusión pasan unos segundos (6 s en P06). Una réplica que vuelve tarda entre 3 y 12 s en reincorporarse (P08).
 - **Lecturas ordinarias con datos atrasados:** una lectura ordinaria puede no ver una escritura reciente (contraste de P07). El retraso aceptado está acotado por `max-lag` (10 s). Las lecturas que no lo toleran deben ser críticas.

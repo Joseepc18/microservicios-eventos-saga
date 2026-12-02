@@ -3,15 +3,16 @@
 # Crea pedidos por el Gateway: servicio-pedidos llama a servicio-productos (descubierto por Eureka)
 # para consultar el producto y descontar stock. Comprueba el caso correcto y los tres casos de error
 # (producto inexistente, stock insuficiente, servicio-productos detenido) y sigue cada solicitud por su
-# X-Request-Id en los logs de ambos servicios. Evidencia en docs/evidencias/P04.
+# X-Request-Id en los logs de ambos servicios. Evidencia en actividad-anterior/evidencias/P04.
 #
 # Detiene las dos instancias de servicio-productos para el caso 503 y las vuelve a iniciar al terminar
 # (también si el script falla a mitad).
 # Variables opcionales: ENV_FILE, GATEWAY (ver scripts/lib/comun.sh), EUREKA (por defecto
 # http://127.0.0.1:${EUREKA_PORT:-8761}).
-# Uso: scripts/p04-comunicacion.sh
+# Uso: actividad-anterior/scripts/p04-comunicacion.sh
 
-. "$(dirname "$0")/lib/comun.sh"
+. "$(dirname "$0")/../../scripts/lib/comun.sh"
+EVIDENCIAS_DIR=actividad-anterior/evidencias
 EUREKA="${EUREKA:-http://127.0.0.1:${EUREKA_PORT:-8761}}"
 iniciar_evidencia P04 "Comunicación entre servicios"
 
@@ -44,7 +45,7 @@ campo() { grep -o "\"$1\":[0-9.]*" "$CUERPO" | head -1 | cut -d: -f2; }
 # Crea un producto con el precio y el stock indicados y deja su id en $PRODUCTO_ID.
 nuevo_producto() {   # <request-id> <precio> <stock>
     local r
-    r=$(http POST /api/productos "$1" '{"nombre":"Producto de prueba P04","descripcion":"Creado por scripts/p04-comunicacion.sh","precio":'"$2"',"stock":'"$3"'}')
+    r=$(http POST /api/productos "$1" '{"nombre":"Producto de prueba P04","descripcion":"Creado por actividad-anterior/scripts/p04-comunicacion.sh","precio":'"$2"',"stock":'"$3"'}')
     PRODUCTO_ID=$(id_respuesta)
     echo "$(hora) POST /api/productos [$1] -> $r, productoId=$PRODUCTO_ID (precio $2, stock $3)"
     [ "${r%% *}" = 201 ] && [ -n "$PRODUCTO_ID" ] || { echo "No se pudo crear el producto de prueba"; exit 1; }

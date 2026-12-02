@@ -1,16 +1,19 @@
-# Funciones comunes de los scripts de pruebas P05-P08 (persistencia).
-# Se carga con: . "$(dirname "$0")/lib/comun.sh"
+# Funciones comunes de los scripts de pruebas.
+# Se carga con la ruta relativa desde el script hasta este archivo, por ejemplo desde scripts/:
+#   . "$(dirname "$0")/lib/comun.sh"
 #
 # Variables opcionales:
 #   ENV_FILE  archivo de variables para docker compose (por defecto, el .env de la raíz)
 #   GATEWAY   URL base del Gateway (por defecto http://127.0.0.1:${GATEWAY_PORT:-8080})
+#   EVIDENCIAS_DIR  carpeta de evidencias, relativa a la raíz (por defecto docs/evidencias)
 
 set -eu
 
 # Git Bash en Windows convierte argumentos que parecen rutas (/pedidos); se desactiva.
 export MSYS_NO_PATHCONV=1
 
-RAIZ=$(cd "$(dirname "$0")/.." && pwd)
+# La raíz se calcula desde este archivo, no desde el script que lo carga.
+RAIZ=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$RAIZ"
 
 GATEWAY="${GATEWAY:-http://127.0.0.1:${GATEWAY_PORT:-8080}}"
@@ -29,9 +32,9 @@ dc() {
     fi
 }
 
-# Envía la salida del script a la pantalla y a docs/evidencias/<prueba>/salida.txt.
+# Envía la salida del script a la pantalla y a $EVIDENCIAS_DIR/<prueba>/salida.txt.
 iniciar_evidencia() {
-    EVID="docs/evidencias/$1"
+    EVID="${EVIDENCIAS_DIR:-docs/evidencias}/$1"
     mkdir -p "$EVID"
     exec > >(tee "$EVID/salida.txt") 2>&1
     echo "# $1 · $2"
@@ -78,7 +81,7 @@ nodo_de() {
 }
 
 # Guarda las líneas del enrutamiento (DB route/health/retry) de servicio-pedidos desde el inicio
-# de la prueba en docs/evidencias/<prueba>/logs-servicio-pedidos.txt.
+# de la prueba en $EVIDENCIAS_DIR/<prueba>/logs-servicio-pedidos.txt.
 guardar_logs() {
     dc logs --no-log-prefix --since "$T0" servicio-pedidos 2>/dev/null \
         | grep -E 'DB (route|health|retry)|Pedido [0-9]+ creado|Enrutamiento de persistencia' \
@@ -95,7 +98,7 @@ estado_contenedores() {
 crear_producto() {
     local r
     r=$(http POST /api/productos "$1-producto" \
-        '{"nombre":"Producto de prueba '"$1"'","descripcion":"Creado por scripts/'"$1"'","precio":10.00,"stock":100000}')
+        '{"nombre":"Producto de prueba '"$1"'","descripcion":"Creado por el script de la prueba '"$1"'","precio":10.00,"stock":100000}')
     PRODUCTO_ID=$(id_respuesta)
     echo "POST /api/productos -> $r, productoId=$PRODUCTO_ID"
     [ "${r%% *}" = 201 ] || { echo "No se pudo crear el producto de prueba"; exit 1; }

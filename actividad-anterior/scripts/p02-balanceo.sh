@@ -6,7 +6,7 @@
 # (cualquier otro código, incluido 000 si no hubo respuesta).
 #
 # Uso:
-#   scripts/p02-balanceo.sh [CANTIDAD] [URL_BASE] [RUTA]
+#   actividad-anterior/scripts/p02-balanceo.sh [CANTIDAD] [URL_BASE] [RUTA]
 #
 # También se puede parametrizar con variables de entorno (los argumentos tienen prioridad):
 #   CANTIDAD     solicitudes a enviar (por defecto 100)

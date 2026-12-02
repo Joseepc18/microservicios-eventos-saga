@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # P06 · Fallo de réplica PostgreSQL.
 # Detiene replica1 con docker compose stop mientras servicio-pedidos atiende lecturas y comprueba
-# que las consultas continúan por replica2. Evidencia en docs/evidencias/P06.
+# que las consultas continúan por replica2. Evidencia en actividad-anterior/evidencias/P06.
 #
-# Deja replica1 detenida: P08 (scripts/p08-recuperacion.sh) la reinicia.
-# Uso: scripts/p06-fallo-replica.sh [lecturas_con_la_replica_caida]
+# Deja replica1 detenida: P08 (actividad-anterior/scripts/p08-recuperacion.sh) la reinicia.
+# Uso: actividad-anterior/scripts/p06-fallo-replica.sh [lecturas_con_la_replica_caida]
 
-. "$(dirname "$0")/lib/comun.sh"
+. "$(dirname "$0")/../../scripts/lib/comun.sh"
+EVIDENCIAS_DIR=actividad-anterior/evidencias
 LECTURAS=${1:-30}
 iniciar_evidencia P06 "Fallo de réplica PostgreSQL"
 
