@@ -164,9 +164,10 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Defina POSTGRES_PASSWORD en el archivo .env}
       POSTGRES_DB: ${POSTGRES_DB:-laboratorio}
       REPLICATION_PASSWORD: ${REPLICATION_PASSWORD:?Defina REPLICATION_PASSWORD en el archivo .env}
-      # Claves de los roles productos_app y pedidos_app (las usa primary-init.sh).
+      # Claves de los roles productos_app, pedidos_app y pagos_app (las usa primary-init.sh).
       PRODUCTOS_DB_PASSWORD: ${PRODUCTOS_DB_PASSWORD:?Defina PRODUCTOS_DB_PASSWORD en el archivo .env}
       PEDIDOS_DB_PASSWORD: ${PEDIDOS_DB_PASSWORD:?Defina PEDIDOS_DB_PASSWORD en el archivo .env}
+      PAGOS_DB_PASSWORD: ${PAGOS_DB_PASSWORD:?Defina PAGOS_DB_PASSWORD en el archivo .env}
     # Retención de WAL con slots de replicación (uno por réplica, creados en primary-init.sh).
     # max_slot_wal_keep_size limita el WAL que un slot puede retener si su réplica está caída;
     # superado el tope, el slot se invalida y esa réplica debe reconstruirse (docs/arquitectura.md).

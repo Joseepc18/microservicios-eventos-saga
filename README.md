@@ -24,7 +24,7 @@ El dominio es un catálogo de productos con pedidos:
 - **`servicio-pedidos`** registra pedidos. Para crear uno consulta y descuenta stock en `servicio-productos` llamándolo por su nombre lógico de Eureka, sin URLs fijas.
 - **`api-gateway`** es el único punto de entrada (`/api/productos/**` y `/api/pedidos/**`). Reparte las solicitudes por turnos entre las instancias registradas en Eureka y reintenta los `GET` ante una instancia caída.
 - **`discovery-server`** (Eureka) mantiene el registro de instancias. Sus tiempos están ajustados para que la caída de una instancia se note en segundos.
-- **PostgreSQL** corre como un primario y dos réplicas físicas con replicación por WAL. Cada servicio tiene su propia base (`productos_db`, `pedidos_db`) y su propio rol, sin acceso a la base del otro.
+- **PostgreSQL** corre como un primario y dos réplicas físicas con replicación por WAL. Cada servicio tiene su propia base (`productos_db`, `pedidos_db`) y su propio rol, sin acceso a las bases de los demás. `pagos_db` y el rol `pagos_app` ya se crean para `servicio-pagos`, que todavía no existe.
 - **`persistence-routing`** es una librería compartida: envía las escrituras al primario y reparte las lecturas entre las réplicas sanas. Si una réplica cae, sale de la rotación; si ninguna responde, las lecturas pasan al primario. Las lecturas que deben ver una escritura reciente se declaran críticas y van siempre al primario.
 
 Eureka administra solo a los microservicios. La elección de réplicas PostgreSQL es otra responsabilidad y la resuelve `persistence-routing`.
@@ -149,9 +149,9 @@ En PowerShell o CMD, el último comando es `copy .env.example .env`. El archivo 
 
 ## Configuración
 
-Todo se configura en el archivo `.env`, que se crea a partir de [`.env.example`](.env.example). Hay que reemplazar las cuatro claves de ejemplo; el resto de valores sirven tal cual.
+Todo se configura en el archivo `.env`, que se crea a partir de [`.env.example`](.env.example). Hay que reemplazar las claves de ejemplo; el resto de valores sirven tal cual.
 
-> Las cuatro claves son obligatorias: sin ellas `docker compose` se detiene con un mensaje como `Defina POSTGRES_PASSWORD en el archivo .env`. Use solo letras y números para evitar problemas de interpolación de Compose con caracteres como `$` o `#`.
+> Todas las claves son obligatorias: sin ellas `docker compose` se detiene con un mensaje como `Defina POSTGRES_PASSWORD en el archivo .env`. Use solo letras y números para evitar problemas de interpolación de Compose con caracteres como `$` o `#`. Quien ya tenga un `.env` debe agregarle las variables nuevas de `.env.example`.
 
 ### PostgreSQL
 
@@ -164,12 +164,13 @@ Todo se configura en el archivo `.env`, que se crea a partir de [`.env.example`]
 
 ### Credenciales de los servicios
 
-Las bases y los roles tienen nombre fijo y los crea [`database/primary-init.sh`](database/primary-init.sh): `productos_db` con el rol `productos_app` y `pedidos_db` con el rol `pedidos_app`. En `.env` solo se define la clave de cada rol.
+Las bases y los roles tienen nombre fijo y los crea [`database/primary-init.sh`](database/primary-init.sh): `productos_db` con el rol `productos_app`, `pedidos_db` con el rol `pedidos_app` y `pagos_db` con el rol `pagos_app`. En `.env` solo se define la clave de cada rol.
 
 | Variable | Valor del ejemplo | Qué es |
 |---|---|---|
 | `PRODUCTOS_DB_PASSWORD` | `cambiar_clave_productos` | Clave de `productos_app` (la usan las dos instancias de `servicio-productos`). **Reemplazar** |
 | `PEDIDOS_DB_PASSWORD` | `cambiar_clave_pedidos` | Clave de `pedidos_app` (la usa `servicio-pedidos`). **Reemplazar** |
+| `PAGOS_DB_PASSWORD` | `cambiar_clave_pagos` | Clave de `pagos_app` (la usará `servicio-pagos`, todavía no implementado). **Reemplazar** |
 
 > Las claves se aplican solo cuando se crea el volumen del primario. Si se cambian en `.env` después del primer arranque, los roles existentes conservan la clave anterior: hay que recrear el entorno con `docker compose down -v` (borra los datos).
 
@@ -364,13 +365,13 @@ docker compose down -v
 docker compose up -d --build --wait
 ```
 
-También es necesario si el entorno se creó antes de este esquema de bases y roles, o si se cambiaron las claves del `.env` después del primer arranque.
+También es necesario si el entorno se creó antes de este esquema de bases y roles (por ejemplo, sin `pagos_db`), o si se cambiaron las claves del `.env` después del primer arranque.
 
 ## Solución de problemas
 
 | Síntoma | Causa y solución |
 |---|---|
-| `Defina ... en el archivo .env` | Falta el `.env` o una de las cuatro claves. Ver [Configuración](#configuración) |
+| `Defina ... en el archivo .env` | Falta el `.env` o una de las claves. Ver [Configuración](#configuración) |
 | `ports are not available` | Puerto del host ocupado. Cambiarlo en `.env` (los de PostgreSQL, 5432-5434, no se cambian ahí: liberarlos) |
 | `curl` se cuelga con `localhost` | Usar `127.0.0.1` (Windows con Docker Desktop) |
 | `docker compose up --wait` termina con un contenedor `unhealthy` | `docker compose logs <servicio>`. Si la base se creó con claves anteriores, `docker compose down -v` |

@@ -18,7 +18,7 @@ Eureka administra el descubrimiento de microservicios. No administra las réplic
 ## Decisiones de diseño
 
 1. **Dominio:** pedidos y productos. `servicio-pedidos` necesita validar y descontar stock de `servicio-productos`, lo que genera una comunicación real entre servicios por nombre lógico.
-2. **Base de datos por servicio:** un único clúster PostgreSQL (1 primario + 2 réplicas) con dos bases lógicas, `productos_db` y `pedidos_db`. Ningún servicio consulta las tablas del otro.
+2. **Base de datos por servicio:** un único clúster PostgreSQL (1 primario + 2 réplicas) con una base lógica por servicio: `productos_db`, `pedidos_db` y `pagos_db` (esta última, creada para `servicio-pagos`, que todavía no existe). Ningún servicio consulta las tablas de otro.
 3. **Enrutamiento de persistencia:** módulo común con `AbstractRoutingDataSource`. Escrituras al primario; lecturas ordinarias repartidas entre réplicas saludables; lecturas críticas posteriores a una escritura dirigidas al primario.
 4. **Sin failover automático** del primario ni transacciones distribuidas (fuera del alcance de la actividad anterior).
 5. **Stack:** Java 21, Spring Boot 3.x, Spring Cloud, Maven multi-módulo.
@@ -91,11 +91,12 @@ Un único clúster PostgreSQL 17: el primario (`primary`) y dos réplicas físic
 |---|---|---|---|
 | `productos_db` | `productos_app` | `servicio-productos` | `PRODUCTOS_DB_PASSWORD` |
 | `pedidos_db` | `pedidos_app` | `servicio-pedidos` | `PEDIDOS_DB_PASSWORD` |
+| `pagos_db` | `pagos_app` | `servicio-pagos` (todavía no implementado) | `PAGOS_DB_PASSWORD` |
 | `laboratorio` | `admin` (superusuario, `POSTGRES_USER`) | Administración y pruebas manuales | `POSTGRES_PASSWORD` |
 | — | `replicator` (solo `REPLICATION`) | Réplicas (`pg_basebackup` y streaming) | `REPLICATION_PASSWORD` |
 
 - Cada rol de servicio es **dueño de su base**: puede crear y modificar sus tablas (por ejemplo con JPA o Flyway) sin permisos extra.
-- **Aislamiento:** se revocó a `PUBLIC` el permiso `CONNECT` sobre `productos_db`, `pedidos_db`, `postgres`, `laboratorio` y `template1` (`template0` no admite conexiones). Así `productos_app` solo puede conectarse a `productos_db`, y `pedidos_app` solo a `pedidos_db`. Cualquier otro intento falla con `permission denied for database ... User does not have CONNECT privilege`, tanto en el primario como en las réplicas, porque los permisos también se replican.
+- **Aislamiento:** se revocó a `PUBLIC` el permiso `CONNECT` sobre `productos_db`, `pedidos_db`, `pagos_db`, `postgres`, `laboratorio` y `template1` (`template0` no admite conexiones). Así cada rol solo puede conectarse a su base: `productos_app` a `productos_db`, `pedidos_app` a `pedidos_db` y `pagos_app` a `pagos_db`. Cualquier otro intento falla con `permission denied for database ... User does not have CONNECT privilege`, tanto en el primario como en las réplicas, porque los permisos también se replican.
 - Los nombres de bases y roles son fijos. Solo las claves salen del `.env` (ver `.env.example`).
 
 ### Datos de conexión para los servicios
