@@ -1,5 +1,6 @@
 # Construir desde la raíz del repositorio:
 #   docker build -f servicio-pedidos/Dockerfile -t servicio-pedidos .
+# Maven genera aquí dentro el cliente gRPC a partir de proto/ (incluido en el contexto de build).
 FROM eclipse-temurin:21-jdk AS build
 WORKDIR /workspace
 COPY . .
