@@ -6,7 +6,7 @@ Reto para evolucionar un sistema de microservicios hacia una arquitectura orient
 
 El punto de partida es un sistema de microservicios en Spring Boot con descubrimiento dinámico (Eureka), un único punto de entrada con balanceo de carga (Spring Cloud Gateway) y una capa PostgreSQL con un nodo primario y dos réplicas de lectura. Todo se levanta con Docker Compose.
 
-> **Estado:** la parte orientada a eventos **todavía no está implementada**: no hay RabbitMQ, Saga, Outbox ni servicio en Go con gRPC. Lo que describe este README es el sistema base, construido en la [actividad anterior](actividad-anterior/README.md), donde los servicios se comunican por HTTP síncrono.
+> **Estado:** la parte orientada a eventos **todavía no está implementada**: no hay RabbitMQ, Saga, Outbox ni servicio en Go con gRPC. Lo que describe este README es el sistema base, construido en la [actividad anterior](actividad-anterior/README.md), donde los servicios se comunican por HTTP síncrono. El diseño propuesto para la evolución está en [docs/diseno-eventos.md](docs/diseno-eventos.md).
 
 ## Equipo
 
@@ -100,6 +100,7 @@ Dentro de la red de Compose cada contenedor usa su puerto interno (el mismo núm
 ├── requests/            Colección de solicitudes HTTP (.http)
 ├── scripts/             Funciones comunes de los scripts de pruebas (lib/)
 ├── persistence-routing/ Librería compartida de enrutamiento de lecturas y escrituras
+├── proto/               Contrato gRPC propuesto (todavía sin uso)
 ├── discovery-server/    Eureka Server
 ├── api-gateway/         Spring Cloud Gateway
 ├── servicio-productos/  Microservicio de catálogo e inventario
@@ -382,6 +383,7 @@ También es necesario si el entorno se creó antes de este esquema de bases y ro
 | Código y despliegue | Este repositorio; `docker-compose.yml` |
 | README técnico y diagrama de arquitectura | Este archivo y [docs/diagrama-arquitectura.md](docs/diagrama-arquitectura.md) |
 | Arquitectura y decisiones de diseño | [docs/arquitectura.md](docs/arquitectura.md) |
+| Diseño de la arquitectura orientada a eventos (propuesta) | [docs/diseno-eventos.md](docs/diseno-eventos.md) y [contrato gRPC](proto/pagos/v1/pagos.proto) |
 | API REST | [docs/api.md](docs/api.md) |
 | Colección de solicitudes | [requests/](requests/README.md) |
 | Librería de persistencia | [persistence-routing/README.md](persistence-routing/README.md) |
