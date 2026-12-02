@@ -3,6 +3,7 @@ package ec.edu.upse.distribuidas.serviciopedidos.web;
 import ec.edu.upse.distribuidas.serviciopedidos.excepcion.PedidoNoEncontradoException;
 import ec.edu.upse.distribuidas.serviciopedidos.excepcion.ProductoNoEncontradoException;
 import ec.edu.upse.distribuidas.serviciopedidos.excepcion.ServicioProductosNoDisponibleException;
+import ec.edu.upse.distribuidas.serviciopedidos.excepcion.TotalFueraDeRangoException;
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.Instant;
 import java.util.stream.Collectors;
@@ -41,6 +42,11 @@ public class ManejadorErrores {
                 .sorted()
                 .collect(Collectors.joining("; "));
         return responder(HttpStatus.BAD_REQUEST, detalle, req);
+    }
+
+    @ExceptionHandler(TotalFueraDeRangoException.class)
+    public ResponseEntity<ErrorResponse> totalFueraDeRango(TotalFueraDeRangoException ex, HttpServletRequest req) {
+        return responder(HttpStatus.BAD_REQUEST, ex.getMessage(), req);
     }
 
     @ExceptionHandler(HttpMessageNotReadableException.class)

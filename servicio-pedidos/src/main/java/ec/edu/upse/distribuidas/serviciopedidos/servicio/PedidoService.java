@@ -5,6 +5,7 @@ import ec.edu.upse.distribuidas.serviciopedidos.cliente.ProductoDto;
 import ec.edu.upse.distribuidas.serviciopedidos.cliente.ProductosClient;
 import ec.edu.upse.distribuidas.serviciopedidos.dominio.Pedido;
 import ec.edu.upse.distribuidas.serviciopedidos.excepcion.PedidoNoEncontradoException;
+import ec.edu.upse.distribuidas.serviciopedidos.excepcion.TotalFueraDeRangoException;
 import ec.edu.upse.distribuidas.serviciopedidos.repositorio.PedidoRepository;
 import ec.edu.upse.distribuidas.serviciopedidos.repositorio.TransicionPedidoRepository;
 import ec.edu.upse.distribuidas.serviciopedidos.saga.SagaPedidos;
@@ -15,6 +16,9 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class PedidoService {
+
+    /** Mayor total que admite la columna {@code pedido.total}, {@code NUMERIC(14,2)}. */
+    private static final BigDecimal TOTAL_MAXIMO = new BigDecimal("999999999999.99");
 
     private final PedidoRepository repositorio;
     private final TransicionPedidoRepository historial;
@@ -39,6 +43,9 @@ public class PedidoService {
     public Pedido crear(Long productoId, int cantidad, String medioPagoId) {
         ProductoDto producto = productos.obtener(productoId);
         BigDecimal total = producto.precio().multiply(BigDecimal.valueOf(cantidad));
+        if (total.compareTo(TOTAL_MAXIMO) > 0) {
+            throw new TotalFueraDeRangoException(TOTAL_MAXIMO);
+        }
         return saga.iniciar(new Pedido(productoId, cantidad, total, medioPagoId));
     }
 

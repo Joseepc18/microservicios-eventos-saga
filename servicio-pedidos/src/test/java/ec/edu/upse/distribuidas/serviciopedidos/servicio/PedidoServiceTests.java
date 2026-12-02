@@ -13,6 +13,7 @@ import ec.edu.upse.distribuidas.serviciopedidos.dominio.Pedido;
 import ec.edu.upse.distribuidas.serviciopedidos.excepcion.PedidoNoEncontradoException;
 import ec.edu.upse.distribuidas.serviciopedidos.excepcion.ProductoNoEncontradoException;
 import ec.edu.upse.distribuidas.serviciopedidos.excepcion.ServicioProductosNoDisponibleException;
+import ec.edu.upse.distribuidas.serviciopedidos.excepcion.TotalFueraDeRangoException;
 import ec.edu.upse.distribuidas.serviciopedidos.mensajeria.CodificadorSobre;
 import ec.edu.upse.distribuidas.serviciopedidos.repositorio.PedidoRepository;
 import ec.edu.upse.distribuidas.serviciopedidos.repositorio.TransicionPedidoRepository;
@@ -74,6 +75,24 @@ class PedidoServiceTests {
 
         assertThat(repositorio.count()).isZero();
         assertThat(historial.count()).isZero();
+    }
+
+    @Test
+    void elTotalMasAltoQueCabeSeAcepta() {
+        when(productos.obtener(2L)).thenReturn(new ProductoDto(2L, "Caro", new BigDecimal("9999999999.99")));
+
+        Pedido pedido = servicio.crear(2L, 100, "mp-1");
+
+        assertThat(pedido.getTotal()).isEqualByComparingTo("999999999999.00");
+    }
+
+    @Test
+    void unTotalQueNoCabeSeRechazaSinGuardarNada() {
+        when(productos.obtener(2L)).thenReturn(new ProductoDto(2L, "Caro", new BigDecimal("9999999999.99")));
+
+        assertThatThrownBy(() -> servicio.crear(2L, 101, "mp-1")).isInstanceOf(TotalFueraDeRangoException.class);
+
+        assertThat(repositorio.count()).isZero();
     }
 
     @Test

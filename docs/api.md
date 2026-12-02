@@ -192,7 +192,7 @@ No hay cancelación de pedidos: cancelar un pedido confirmado exigiría un reemb
 { "productoId": 1, "cantidad": 2, "medioPagoId": "mp-demo-1" }
 ```
 
-`productoId` debe ser positivo, `cantidad` un entero mayor o igual a 1 y `medioPagoId` un texto no vacío de hasta 64 caracteres. **El medio de pago todavía no se valida**: la llamada gRPC a `servicio-pagos` y sus respuestas `422` y `503` son de la issue #4. Pasos:
+`productoId` debe ser positivo, `cantidad` un entero mayor o igual a 1 y `medioPagoId` un texto no vacío de hasta 64 caracteres. El total (`precio × cantidad`) no puede superar `999999999999.99`. **El medio de pago todavía no se valida**: la llamada gRPC a `servicio-pagos` y sus respuestas `422` y `503` son de la issue #4. Pasos:
 
 1. `GET /productos/{id}` en `servicio-productos` para obtener el precio: `404` si el producto no existe.
 2. En **una sola transacción**: guarda el pedido `PENDIENTE`, la primera línea del historial y el comando `inventario.comando.reservar` en el outbox.
@@ -202,7 +202,7 @@ El stock **no** se valida aquí: lo decide `servicio-productos` al reservar, y u
 
 | Código | Cuándo |
 |---|---|
-| `400` | Validación fallida o JSON malformado |
+| `400` | Validación fallida, JSON malformado o total fuera de rango |
 | `404` | El producto no existe (o, en `GET /pedidos/{id}`, el pedido) |
 | `503` | `servicio-productos` no tiene instancias, no responde o supera el timeout. Mensaje: `El servicio de productos no está disponible: <causa>`. No se crea el pedido |
 

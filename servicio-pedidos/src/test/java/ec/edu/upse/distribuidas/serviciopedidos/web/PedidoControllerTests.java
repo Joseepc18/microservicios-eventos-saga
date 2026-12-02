@@ -16,6 +16,7 @@ import ec.edu.upse.distribuidas.serviciopedidos.dominio.TransicionPedido;
 import ec.edu.upse.distribuidas.serviciopedidos.excepcion.PedidoNoEncontradoException;
 import ec.edu.upse.distribuidas.serviciopedidos.excepcion.ProductoNoEncontradoException;
 import ec.edu.upse.distribuidas.serviciopedidos.excepcion.ServicioProductosNoDisponibleException;
+import ec.edu.upse.distribuidas.serviciopedidos.excepcion.TotalFueraDeRangoException;
 import ec.edu.upse.distribuidas.serviciopedidos.servicio.DetallePedido;
 import ec.edu.upse.distribuidas.serviciopedidos.servicio.PedidoService;
 import java.math.BigDecimal;
@@ -73,6 +74,16 @@ class PedidoControllerTests {
                 .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.startsWith("medioPagoId")));
 
         verifyNoInteractions(servicio);
+    }
+
+    @Test
+    void unTotalFueraDeRangoDevuelve400() throws Exception {
+        when(servicio.crear(1L, 2, "mp-1"))
+                .thenThrow(new TotalFueraDeRangoException(new BigDecimal("999999999999.99")));
+
+        mvc.perform(post("/pedidos").contentType(MediaType.APPLICATION_JSON).content(JSON_VALIDO))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("999999999999.99")));
     }
 
     @Test
