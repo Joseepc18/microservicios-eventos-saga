@@ -66,6 +66,13 @@ productos:
     connect-timeout: 2s
     read-timeout: 5s
 
+# Validación del medio de pago por gRPC (ver ClientePagosConfig). servicio-pagos no se registra en
+# Eureka: se localiza por su nombre en Compose. El deadline cubre la llamada completa.
+pagos:
+  client:
+    direccion: ${PAGOS_GRPC_DIRECCION:servicio-pagos:9090}
+    deadline: 2s
+
 # Transactional Outbox: cada cuánto se publican los pendientes, cuántos por pasada y cuánto se
 # espera la confirmación del broker.
 saga:
