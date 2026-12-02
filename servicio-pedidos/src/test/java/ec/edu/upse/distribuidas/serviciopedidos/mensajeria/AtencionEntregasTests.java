@@ -13,6 +13,7 @@ import static org.mockito.Mockito.verify;
 import com.rabbitmq.client.Channel;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -136,8 +137,11 @@ class AtencionEntregasTests {
         doThrow(new AmqpConnectException(new IllegalStateException("sin broker")))
                 .when(publicador).publicar(anyString(), anyString(), any());
 
+        long inicio = System.nanoTime();
         entregas.atender(entrega(cuerpo(), null), canal, COLA, fallar());
 
+        // Antes de reencolar hay una pausa (200 ms en las pruebas): sin ella giraría sin freno.
+        assertThat(Duration.ofNanos(System.nanoTime() - inicio)).isGreaterThanOrEqualTo(Duration.ofMillis(200));
         verify(canal).basicNack(7L, false, true);
         verify(canal, never()).basicAck(7L, false);
     }

@@ -2,12 +2,14 @@ package ec.edu.upse.distribuidas.serviciopedidos.mensajeria;
 
 import com.rabbitmq.client.Channel;
 import java.io.IOException;
+import java.time.Duration;
 import java.util.function.Consumer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.core.MessageBuilder;
 import org.springframework.amqp.core.MessageDeliveryMode;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -21,7 +23,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  *       sus respuestas en el outbox).</li>
  *   <li>Después del commit, ACK. Un {@code eventId} repetido recibe ACK sin repetir el efecto.</li>
  *   <li>Fallo transitorio: copia en {@code <cola>.retry} con {@code x-intentos} y ACK del
- *       original.</li>
+ *       original. Si la copia no se puede publicar, el original vuelve a la cola tras una
+ *       pausa.</li>
  *   <li>Fallo permanente o reintentos agotados: {@code nack} sin reencolar, que lo envía a la
  *       DLQ.</li>
  * </ol>
@@ -38,12 +41,15 @@ public class AtencionEntregas {
     private final RegistroProcesados procesados;
     private final PublicadorConfirmado publicador;
     private final TransactionTemplate transaccion;
+    private final Duration pausaSinReintento;
 
     public AtencionEntregas(CodificadorSobre codificador, RegistroProcesados procesados,
-                            PublicadorConfirmado publicador, PlatformTransactionManager transacciones) {
+                            PublicadorConfirmado publicador, PlatformTransactionManager transacciones,
+                            @Value("${saga.reintento.pausa-sin-publicar}") Duration pausaSinReintento) {
         this.codificador = codificador;
         this.procesados = procesados;
         this.publicador = publicador;
+        this.pausaSinReintento = pausaSinReintento;
         // Transacción de escritura: el consumidor trabaja siempre contra el primario.
         this.transaccion = new TransactionTemplate(transacciones);
     }
@@ -106,10 +112,23 @@ public class AtencionEntregas {
             publicador.publicar("", TopologiaSaga.colaReintento(cola), copia(entrega, previos + 1));
         } catch (RuntimeException e) {
             log.error("No se pudo publicar en la cola de reintento: el mensaje vuelve a {}", cola, e);
+            pausar();
             canal.basicNack(etiqueta, false, true);
             return;
         }
         canal.basicAck(etiqueta, false);
+    }
+
+    /**
+     * Sin copia no avanza {@code x-intentos} y el broker reentrega al instante: la pausa evita que el
+     * mensaje gire sin freno mientras no se pueda publicar.
+     */
+    private void pausar() {
+        try {
+            Thread.sleep(pausaSinReintento.toMillis());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private static int intentosPrevios(Message entrega) {

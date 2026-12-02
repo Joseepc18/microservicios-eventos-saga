@@ -73,6 +73,9 @@ saga:
     intervalo: 1s
     lote: 20
     espera-confirmacion: 5s
+  reintento:
+    # Si no se puede publicar en la cola .retry, cuánto se espera antes de reencolar el original.
+    pausa-sin-publicar: 5s
 
 # El X-Request-Id de las solicitudes HTTP y, al tratar mensajes, el correlationId y el eventId
 # aparecen en cada línea de log.
