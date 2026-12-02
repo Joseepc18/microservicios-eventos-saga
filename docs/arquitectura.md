@@ -12,13 +12,14 @@
 | `servicio-pedidos` | 1 instancia | Registro de pedidos; consulta y descuenta stock llamando a `servicio-productos` |
 | PostgreSQL primario | 1 | Recibe todas las escrituras |
 | PostgreSQL réplicas | 2 | Atienden las lecturas ordinarias |
+| RabbitMQ | 1 | Broker de mensajes (todavía sin colas ni consumidores) |
 
 Eureka administra el descubrimiento de microservicios. No administra las réplicas PostgreSQL: el balanceo HTTP y la selección de conexiones a la base de datos son responsabilidades diferentes.
 
 ## Decisiones de diseño
 
 1. **Dominio:** pedidos y productos. `servicio-pedidos` necesita validar y descontar stock de `servicio-productos`, lo que genera una comunicación real entre servicios por nombre lógico.
-2. **Base de datos por servicio:** un único clúster PostgreSQL (1 primario + 2 réplicas) con dos bases lógicas, `productos_db` y `pedidos_db`. Ningún servicio consulta las tablas del otro.
+2. **Base de datos por servicio:** un único clúster PostgreSQL (1 primario + 2 réplicas) con una base lógica por servicio: `productos_db`, `pedidos_db` y `pagos_db` (esta última, creada para `servicio-pagos`, que todavía no existe). Ningún servicio consulta las tablas de otro.
 3. **Enrutamiento de persistencia:** módulo común con `AbstractRoutingDataSource`. Escrituras al primario; lecturas ordinarias repartidas entre réplicas saludables; lecturas críticas posteriores a una escritura dirigidas al primario.
 4. **Sin failover automático** del primario ni transacciones distribuidas (fuera del alcance de la actividad anterior).
 5. **Stack:** Java 21, Spring Boot 3.x, Spring Cloud, Maven multi-módulo.
@@ -91,11 +92,12 @@ Un único clúster PostgreSQL 17: el primario (`primary`) y dos réplicas físic
 |---|---|---|---|
 | `productos_db` | `productos_app` | `servicio-productos` | `PRODUCTOS_DB_PASSWORD` |
 | `pedidos_db` | `pedidos_app` | `servicio-pedidos` | `PEDIDOS_DB_PASSWORD` |
+| `pagos_db` | `pagos_app` | `servicio-pagos` (todavía no implementado) | `PAGOS_DB_PASSWORD` |
 | `laboratorio` | `admin` (superusuario, `POSTGRES_USER`) | Administración y pruebas manuales | `POSTGRES_PASSWORD` |
 | — | `replicator` (solo `REPLICATION`) | Réplicas (`pg_basebackup` y streaming) | `REPLICATION_PASSWORD` |
 
 - Cada rol de servicio es **dueño de su base**: puede crear y modificar sus tablas (por ejemplo con JPA o Flyway) sin permisos extra.
-- **Aislamiento:** se revocó a `PUBLIC` el permiso `CONNECT` sobre `productos_db`, `pedidos_db`, `postgres`, `laboratorio` y `template1` (`template0` no admite conexiones). Así `productos_app` solo puede conectarse a `productos_db`, y `pedidos_app` solo a `pedidos_db`. Cualquier otro intento falla con `permission denied for database ... User does not have CONNECT privilege`, tanto en el primario como en las réplicas, porque los permisos también se replican.
+- **Aislamiento:** se revocó a `PUBLIC` el permiso `CONNECT` sobre `productos_db`, `pedidos_db`, `pagos_db`, `postgres`, `laboratorio` y `template1` (`template0` no admite conexiones). Así cada rol solo puede conectarse a su base: `productos_app` a `productos_db`, `pedidos_app` a `pedidos_db` y `pagos_app` a `pagos_db`. Cualquier otro intento falla con `permission denied for database ... User does not have CONNECT privilege`, tanto en el primario como en las réplicas, porque los permisos también se replican.
 - Los nombres de bases y roles son fijos. Solo las claves salen del `.env` (ver `.env.example`).
 
 ### Datos de conexión para los servicios
@@ -162,6 +164,16 @@ docker compose down -v
 docker compose up -d --build --wait
 ```
 
+## RabbitMQ
+
+Compose levanta un nodo `rabbitmq` (imagen `rabbitmq:4.4-management`). Es la base para la mensajería del [diseño](diseno-eventos.md): **todavía no hay exchanges ni colas propios, ni código que publique o consuma**. La topología la declararán los servicios al implementarse.
+
+- **Datos persistentes:** volumen `rabbitmq_data` y `hostname: rabbitmq`. El nombre del nodo (`rabbit@<hostname>`) forma parte de la ruta de datos; sin un hostname fijo, cada contenedor nuevo empezaría vacío.
+- **Usuario:** `RABBITMQ_USER` y `RABBITMQ_PASSWORD` del `.env`, creado solo con el volumen vacío. El usuario `guest` por defecto no se usa.
+- **Healthcheck:** `rabbitmq-diagnostics check_port_connectivity`, saludable cuando sus puertos aceptan conexiones.
+- **Conexión de los servicios:** `rabbitmq:5672` en `red_mensajeria`, con las variables `SPRING_RABBITMQ_*` de `docker-compose.yml`.
+- **Salud de los servicios Java:** `management.health.rabbit.enabled=false`. El Gateway consulta `/actuator/health`; con el indicador activo, al caer el broker dejaría de enviar solicitudes REST que no dependen de él. Por el mismo motivo no hay `depends_on` hacia `rabbitmq`. El estado del broker se consulta con `docker compose ps` o en la interfaz de administración.
+
 ## Puertos
 
 | Servicio | Puerto en el host |
@@ -174,6 +186,8 @@ docker compose up -d --build --wait
 | PostgreSQL primario | 5432 (interno `primary:5432`) |
 | PostgreSQL réplica 1 | 5433 (interno `replica1:5432`) |
 | PostgreSQL réplica 2 | 5434 (interno `replica2:5432`) |
+| RabbitMQ (AMQP) | 5672 (interno `rabbitmq:5672`) |
+| RabbitMQ (interfaz de administración) | 15672 |
 
 ## Redes de Compose
 
@@ -181,8 +195,9 @@ docker compose up -d --build --wait
 |---|---|---|
 | `red_app` | `api-gateway`, `discovery-server`, `servicio-productos-1`, `servicio-productos-2`, `servicio-pedidos` | Tráfico HTTP: Gateway a servicios, servicios a Eureka y `servicio-pedidos` a `servicio-productos` |
 | `red_datos` | `servicio-productos-1`, `servicio-productos-2`, `servicio-pedidos`, `primary`, `replica1`, `replica2` | Tráfico hacia PostgreSQL y replicación entre el primario y las réplicas |
+| `red_mensajeria` | `servicio-productos-1`, `servicio-productos-2`, `servicio-pedidos`, `rabbitmq` | Tráfico AMQP |
 
-Los tres servicios de negocio están en las dos redes. El Gateway y Eureka no están en `red_datos`, y PostgreSQL no está en `red_app`: el Gateway no puede llegar a la base de datos. Cada servicio anuncia en Eureka su nombre de servicio de Compose (`EUREKA_INSTANCE_HOSTNAME`) y no una IP, porque un contenedor con dos redes tiene dos IP y la elegida podría ser la de `red_datos`, inalcanzable para el Gateway.
+Los tres contenedores de servicios de negocio están en las tres redes. El Gateway y Eureka solo están en `red_app`: no pueden llegar a la base de datos ni al broker. Cada servicio anuncia en Eureka su nombre de servicio de Compose (`EUREKA_INSTANCE_HOSTNAME`) y no una IP, porque un contenedor con varias redes tiene varias IP y la elegida podría ser inalcanzable para el Gateway.
 
 ## Diagrama
 

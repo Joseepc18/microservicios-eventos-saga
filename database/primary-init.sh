@@ -8,6 +8,7 @@ psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
   -v repl_password="$REPLICATION_PASSWORD" \
   -v productos_password="$PRODUCTOS_DB_PASSWORD" \
   -v pedidos_password="$PEDIDOS_DB_PASSWORD" \
+  -v pagos_password="$PAGOS_DB_PASSWORD" \
   -v admin_db="$POSTGRES_DB" <<'SQL'
 -- ------------------------------------------------------------------ Replicación
 SELECT format('CREATE ROLE replicator WITH REPLICATION LOGIN PASSWORD %L', :'repl_password') \gexec
@@ -23,14 +24,17 @@ SELECT pg_create_physical_replication_slot('replica2', true);
 -- Cada servicio tiene su propio rol y su propia base, de la que es dueño (puede crear tablas).
 SELECT format('CREATE ROLE productos_app WITH LOGIN PASSWORD %L', :'productos_password') \gexec
 SELECT format('CREATE ROLE pedidos_app WITH LOGIN PASSWORD %L', :'pedidos_password') \gexec
+SELECT format('CREATE ROLE pagos_app WITH LOGIN PASSWORD %L', :'pagos_password') \gexec
 
 CREATE DATABASE productos_db OWNER productos_app;
 CREATE DATABASE pedidos_db OWNER pedidos_app;
+CREATE DATABASE pagos_db OWNER pagos_app;
 
 -- PUBLIC recibe CONNECT y TEMP en toda base nueva. Se retira para que un servicio no pueda
--- conectarse a la base del otro ni a las bases administrativas; el dueño conserva sus permisos.
+-- conectarse a la base de otro ni a las bases administrativas; el dueño conserva sus permisos.
 REVOKE ALL ON DATABASE productos_db FROM PUBLIC;
 REVOKE ALL ON DATABASE pedidos_db FROM PUBLIC;
+REVOKE ALL ON DATABASE pagos_db FROM PUBLIC;
 REVOKE ALL ON DATABASE postgres FROM PUBLIC;
 SELECT format('REVOKE ALL ON DATABASE %I FROM PUBLIC', :'admin_db') \gexec
 -- template1 también admite conexiones de cualquier rol. Las bases nuevas no heredan su ACL,

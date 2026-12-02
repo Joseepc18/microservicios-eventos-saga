@@ -1,11 +1,12 @@
-# Sistema completo: Eureka, Gateway, dos instancias de productos, pedidos y
+# Sistema completo: Eureka, Gateway, dos instancias de productos, pedidos, RabbitMQ y
 # la capa PostgreSQL (1 primario + 2 réplicas de lectura).
 #
 # Uso: copiar .env.example a .env, ajustar valores y ejecutar `docker compose up -d --build`.
 #
 # Redes:
-#   red_app   -> tráfico HTTP entre Gateway, Eureka y servicios de negocio.
-#   red_datos -> tráfico hacia PostgreSQL. El Gateway no está en esta red.
+#   red_app        -> tráfico HTTP entre Gateway, Eureka y servicios de negocio.
+#   red_datos      -> tráfico hacia PostgreSQL. El Gateway no está en esta red.
+#   red_mensajeria -> tráfico AMQP entre los servicios de negocio y RabbitMQ.
 
 # Healthcheck compartido por las aplicaciones Java. La imagen JRE no trae curl ni wget,
 # así que se usa bash con /dev/tcp para consultar /actuator/health en el propio contenedor.
@@ -29,6 +30,12 @@ x-java-healthcheck: &java-healthcheck
 x-eureka-client-env: &eureka-client-env
   # Dentro de la red de Docker, Eureka se alcanza por el nombre del servicio de Compose.
   EUREKA_URL: http://discovery-server:8761/eureka
+
+# Conexión a RabbitMQ de los servicios de negocio (puerto 5672, el predeterminado).
+x-rabbitmq-env: &rabbitmq-env
+  SPRING_RABBITMQ_HOST: rabbitmq
+  SPRING_RABBITMQ_USERNAME: ${RABBITMQ_USER:-saga}
+  SPRING_RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?Defina RABBITMQ_PASSWORD en el archivo .env}
 
 # Persistencia de servicio-productos con persistence-routing: escrituras al primario y lecturas
 # readOnly repartidas entre las réplicas (rol productos_app, que se replica por WAL a las réplicas).
@@ -94,11 +101,11 @@ services:
       dockerfile: servicio-productos/Dockerfile
     image: servicio-productos:local
     environment:
-      <<: [*eureka-client-env, *productos-db-env]
+      <<: [*eureka-client-env, *productos-db-env, *rabbitmq-env]
       SERVER_PORT: "8081"
       INSTANCE_ID: ${PRODUCTOS_1_INSTANCE_ID:-productos-1}
-      # Se anuncia el nombre del servicio (no la IP): el contenedor está en dos redes y
-      # una IP elegida al azar podría ser la de la red de datos, inalcanzable para el Gateway.
+      # Se anuncia el nombre del servicio (no la IP): el contenedor está en varias redes y
+      # una IP elegida al azar podría ser inalcanzable para el Gateway.
       EUREKA_INSTANCE_HOSTNAME: servicio-productos-1
     ports:
       - "${PRODUCTOS_1_PORT:-8081}:8081"
@@ -111,6 +118,7 @@ services:
     networks:
       - red_app
       - red_datos
+      - red_mensajeria
 
   servicio-productos-2:
     build:
@@ -118,7 +126,7 @@ services:
       dockerfile: servicio-productos/Dockerfile
     image: servicio-productos:local
     environment:
-      <<: [*eureka-client-env, *productos-db-env]
+      <<: [*eureka-client-env, *productos-db-env, *rabbitmq-env]
       SERVER_PORT: "8082"
       INSTANCE_ID: ${PRODUCTOS_2_INSTANCE_ID:-productos-2}
       EUREKA_INSTANCE_HOSTNAME: servicio-productos-2
@@ -133,6 +141,7 @@ services:
     networks:
       - red_app
       - red_datos
+      - red_mensajeria
 
   servicio-pedidos:
     build:
@@ -140,7 +149,7 @@ services:
       dockerfile: servicio-pedidos/Dockerfile
     image: servicio-pedidos:local
     environment:
-      <<: [*eureka-client-env, *pedidos-db-env]
+      <<: [*eureka-client-env, *pedidos-db-env, *rabbitmq-env]
       SERVER_PORT: "8083"
       INSTANCE_ID: ${PEDIDOS_INSTANCE_ID:-pedidos-1}
       EUREKA_INSTANCE_HOSTNAME: servicio-pedidos
@@ -155,6 +164,33 @@ services:
     networks:
       - red_app
       - red_datos
+      - red_mensajeria
+
+  # ---------------------------------------------------------------- Mensajería
+  # Los servicios no tienen depends_on hacia el broker: deben arrancar y atender REST aunque
+  # esté caído.
+  rabbitmq:
+    image: rabbitmq:4.4-management
+    # El nombre del nodo (rabbit@<hostname>) forma parte de la ruta de datos: con un hostname
+    # fijo, el volumen conserva colas y mensajes al recrear el contenedor.
+    hostname: rabbitmq
+    environment:
+      # El usuario se crea solo cuando el volumen está vacío.
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-saga}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?Defina RABBITMQ_PASSWORD en el archivo .env}
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    ports:
+      - "${RABBITMQ_PORT:-5672}:5672"
+      - "${RABBITMQ_UI_PORT:-15672}:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 20s
+    networks:
+      - red_mensajeria
 
   # ---------------------------------------------------------------- Capa PostgreSQL
   primary:
@@ -164,9 +200,10 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Defina POSTGRES_PASSWORD en el archivo .env}
       POSTGRES_DB: ${POSTGRES_DB:-laboratorio}
       REPLICATION_PASSWORD: ${REPLICATION_PASSWORD:?Defina REPLICATION_PASSWORD en el archivo .env}
-      # Claves de los roles productos_app y pedidos_app (las usa primary-init.sh).
+      # Claves de los roles productos_app, pedidos_app y pagos_app (las usa primary-init.sh).
       PRODUCTOS_DB_PASSWORD: ${PRODUCTOS_DB_PASSWORD:?Defina PRODUCTOS_DB_PASSWORD en el archivo .env}
       PEDIDOS_DB_PASSWORD: ${PEDIDOS_DB_PASSWORD:?Defina PEDIDOS_DB_PASSWORD en el archivo .env}
+      PAGOS_DB_PASSWORD: ${PAGOS_DB_PASSWORD:?Defina PAGOS_DB_PASSWORD en el archivo .env}
     # Retención de WAL con slots de replicación (uno por réplica, creados en primary-init.sh).
     # max_slot_wal_keep_size limita el WAL que un slot puede retener si su réplica está caída;
     # superado el tope, el slot se invalida y esa réplica debe reconstruirse (docs/arquitectura.md).
@@ -247,8 +284,10 @@ services:
 networks:
   red_app:
   red_datos:
+  red_mensajeria:
 
 volumes:
   primary_data:
   replica1_data:
   replica2_data:
+  rabbitmq_data:

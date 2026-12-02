@@ -6,7 +6,7 @@ Reto para evolucionar un sistema de microservicios hacia una arquitectura orient
 
 El punto de partida es un sistema de microservicios en Spring Boot con descubrimiento dinámico (Eureka), un único punto de entrada con balanceo de carga (Spring Cloud Gateway) y una capa PostgreSQL con un nodo primario y dos réplicas de lectura. Todo se levanta con Docker Compose.
 
-> **Estado:** la parte orientada a eventos **todavía no está implementada**: no hay RabbitMQ, Saga, Outbox ni servicio en Go con gRPC. Lo que describe este README es el sistema base, construido en la [actividad anterior](actividad-anterior/README.md), donde los servicios se comunican por HTTP síncrono. El diseño propuesto para la evolución está en [docs/diseno-eventos.md](docs/diseno-eventos.md).
+> **Estado:** de la parte orientada a eventos solo está la **infraestructura**: el broker RabbitMQ, la base `pagos_db` y la dependencia de Spring AMQP en los dos servicios Java. **Todavía no hay** colas, mensajes, Saga, Outbox ni servicio en Go con gRPC: los servicios se siguen comunicando por HTTP síncrono, como en la [actividad anterior](actividad-anterior/README.md), donde se construyó el sistema base. El diseño de la evolución está en [docs/diseno-eventos.md](docs/diseno-eventos.md).
 
 ## Equipo
 
@@ -24,8 +24,9 @@ El dominio es un catálogo de productos con pedidos:
 - **`servicio-pedidos`** registra pedidos. Para crear uno consulta y descuenta stock en `servicio-productos` llamándolo por su nombre lógico de Eureka, sin URLs fijas.
 - **`api-gateway`** es el único punto de entrada (`/api/productos/**` y `/api/pedidos/**`). Reparte las solicitudes por turnos entre las instancias registradas en Eureka y reintenta los `GET` ante una instancia caída.
 - **`discovery-server`** (Eureka) mantiene el registro de instancias. Sus tiempos están ajustados para que la caída de una instancia se note en segundos.
-- **PostgreSQL** corre como un primario y dos réplicas físicas con replicación por WAL. Cada servicio tiene su propia base (`productos_db`, `pedidos_db`) y su propio rol, sin acceso a la base del otro.
+- **PostgreSQL** corre como un primario y dos réplicas físicas con replicación por WAL. Cada servicio tiene su propia base (`productos_db`, `pedidos_db`) y su propio rol, sin acceso a las bases de los demás. `pagos_db` y el rol `pagos_app` ya se crean para `servicio-pagos`, que todavía no existe.
 - **`persistence-routing`** es una librería compartida: envía las escrituras al primario y reparte las lecturas entre las réplicas sanas. Si una réplica cae, sale de la rotación; si ninguna responde, las lecturas pasan al primario. Las lecturas que deben ver una escritura reciente se declaran críticas y van siempre al primario.
+- **RabbitMQ** (con interfaz de administración) ya se levanta con el sistema, pero ningún servicio publica ni consume mensajes todavía.
 
 Eureka administra solo a los microservicios. La elección de réplicas PostgreSQL es otra responsabilidad y la resuelve `persistence-routing`.
 
@@ -40,7 +41,7 @@ flowchart LR
         eureka["discovery-server<br/>Eureka<br/>host 8761"]
     end
 
-    subgraph negocio["Servicios de negocio<br/>(red_app y red_datos)"]
+    subgraph negocio["Servicios de negocio<br/>(red_app, red_datos y red_mensajeria)"]
         prod1["servicio-productos<br/>instancia 1: productos-1<br/>host 8081"]
         prod2["servicio-productos<br/>instancia 2: productos-2<br/>host 8082"]
         ped["servicio-pedidos<br/>pedidos-1<br/>host 8083"]
@@ -50,6 +51,10 @@ flowchart LR
         primary[("primary<br/>escrituras<br/>host 5432")]
         replica1[("replica1<br/>solo lectura<br/>host 5433")]
         replica2[("replica2<br/>solo lectura<br/>host 5434")]
+    end
+
+    subgraph red_mensajeria["red_mensajeria"]
+        rabbit["rabbitmq<br/>AMQP host 5672<br/>administración host 15672<br/>(sin colas todavía)"]
     end
 
     cliente -->|"HTTP /api/**"| gw
@@ -70,7 +75,7 @@ flowchart LR
 ```
 
 - **Líneas punteadas:** descubrimiento en Eureka. **Líneas gruesas:** escrituras y lecturas críticas, al primario. **Líneas finas hacia las réplicas:** lecturas ordinarias.
-- El Gateway y Eureka solo están en `red_app`; PostgreSQL solo en `red_datos`; los servicios de negocio están en ambas redes. El Gateway no puede llegar a la base de datos.
+- El Gateway y Eureka solo están en `red_app`; PostgreSQL solo en `red_datos`; RabbitMQ solo en `red_mensajeria`; los servicios de negocio están en las tres redes. El Gateway no puede llegar a la base de datos ni al broker.
 - Los números "host" son los puertos publicados en la máquina del usuario.
 
 Otros diagramas (enrutamiento de persistencia y secuencia de la creación de un pedido) en [docs/diagrama-arquitectura.md](docs/diagrama-arquitectura.md). Decisiones de diseño, tiempos de detección de Eureka, rutas del Gateway y esquema de la base de datos en [docs/arquitectura.md](docs/arquitectura.md).
@@ -87,8 +92,10 @@ Otros diagramas (enrutamiento de persistencia y secuencia de la creación de un 
 | PostgreSQL primario | 5432 | no (fijo en `docker-compose.yml`) |
 | PostgreSQL réplica 1 | 5433 | no (fijo en `docker-compose.yml`) |
 | PostgreSQL réplica 2 | 5434 | no (fijo en `docker-compose.yml`) |
+| RabbitMQ (AMQP) | 5672 | `RABBITMQ_PORT` |
+| RabbitMQ (interfaz de administración) | 15672 | `RABBITMQ_UI_PORT` |
 
-Dentro de la red de Compose cada contenedor usa su puerto interno (el mismo número en las aplicaciones y `5432` en los tres nodos de PostgreSQL), así que cambiar un puerto del host no afecta la comunicación entre servicios.
+Dentro de la red de Compose cada contenedor usa su puerto interno (el mismo número en las aplicaciones, `5432` en los tres nodos de PostgreSQL y `5672`/`15672` en RabbitMQ), así que cambiar un puerto del host no afecta la comunicación entre servicios.
 
 ## Estructura del repositorio
 
@@ -117,7 +124,7 @@ Dentro de la red de Compose cada contenedor usa su puerto interno (el mismo núm
 | Git | Clonar el repositorio | |
 | Docker con Compose v2 (`docker compose`) | Construir y ejecutar todo el sistema | En Windows y macOS, Docker Desktop. Se necesita una versión reciente de Compose (se usa `docker compose up --wait`); se desarrolló con Docker 29 y Compose 5 |
 | Conexión a Internet | La primera vez | Descarga las imágenes base, Maven y las dependencias. La primera construcción completa tarda unos 4 minutos (medido en Docker Desktop) |
-| Puertos libres: 8080-8083, 8761, 5432-5434 | Publicar los servicios en el host | Los de las aplicaciones se cambian en `.env`; los de PostgreSQL no |
+| Puertos libres: 8080-8083, 8761, 5432-5434, 5672, 15672 | Publicar los servicios en el host | Los de las aplicaciones y RabbitMQ se cambian en `.env`; los de PostgreSQL no |
 | Bash, `curl` y `awk` | Solo para los scripts de pruebas y los ejemplos con `curl` | En Windows, Git Bash (viene con Git for Windows) |
 | Java 21 | Solo para compilar o probar **fuera de Docker** | No hace falta instalar Maven: el repositorio incluye Maven Wrapper (`mvnw`) |
 
@@ -132,6 +139,8 @@ Para levantar el sistema no hace falta Java ni Maven en el equipo: las imágenes
 | Spring Cloud | 2025.0.3 (Eureka Server y Client, Gateway, LoadBalancer) |
 | Maven (por el Wrapper) | 3.9.16 |
 | PostgreSQL | 17 (imagen `postgres:17`) |
+| RabbitMQ | 4.4 (imagen `rabbitmq:4.4-management`) |
+| Spring AMQP | Gestionada por Spring Boot (`spring-boot-starter-amqp`) |
 | Flyway | Gestionada por Spring Boot (crea el esquema y carga los datos de ejemplo) |
 | Imágenes de las aplicaciones | `eclipse-temurin:21-jdk` (compilación) y `eclipse-temurin:21-jre` (ejecución) |
 
@@ -149,9 +158,9 @@ En PowerShell o CMD, el último comando es `copy .env.example .env`. El archivo 
 
 ## Configuración
 
-Todo se configura en el archivo `.env`, que se crea a partir de [`.env.example`](.env.example). Hay que reemplazar las cuatro claves de ejemplo; el resto de valores sirven tal cual.
+Todo se configura en el archivo `.env`, que se crea a partir de [`.env.example`](.env.example). Hay que reemplazar las claves de ejemplo; el resto de valores sirven tal cual.
 
-> Las cuatro claves son obligatorias: sin ellas `docker compose` se detiene con un mensaje como `Defina POSTGRES_PASSWORD en el archivo .env`. Use solo letras y números para evitar problemas de interpolación de Compose con caracteres como `$` o `#`.
+> Todas las claves son obligatorias: sin ellas `docker compose` se detiene con un mensaje como `Defina POSTGRES_PASSWORD en el archivo .env`. Use solo letras y números para evitar problemas de interpolación de Compose con caracteres como `$` o `#`. Quien ya tenga un `.env` debe agregarle las variables nuevas de `.env.example` y, si su entorno es anterior a `pagos_db`, [recrearlo desde cero](#reiniciar-desde-cero): sin eso todo arranca, pero la base no existe.
 
 ### PostgreSQL
 
@@ -164,14 +173,24 @@ Todo se configura en el archivo `.env`, que se crea a partir de [`.env.example`]
 
 ### Credenciales de los servicios
 
-Las bases y los roles tienen nombre fijo y los crea [`database/primary-init.sh`](database/primary-init.sh): `productos_db` con el rol `productos_app` y `pedidos_db` con el rol `pedidos_app`. En `.env` solo se define la clave de cada rol.
+Las bases y los roles tienen nombre fijo y los crea [`database/primary-init.sh`](database/primary-init.sh): `productos_db` con el rol `productos_app`, `pedidos_db` con el rol `pedidos_app` y `pagos_db` con el rol `pagos_app`. En `.env` solo se define la clave de cada rol.
 
 | Variable | Valor del ejemplo | Qué es |
 |---|---|---|
 | `PRODUCTOS_DB_PASSWORD` | `cambiar_clave_productos` | Clave de `productos_app` (la usan las dos instancias de `servicio-productos`). **Reemplazar** |
 | `PEDIDOS_DB_PASSWORD` | `cambiar_clave_pedidos` | Clave de `pedidos_app` (la usa `servicio-pedidos`). **Reemplazar** |
+| `PAGOS_DB_PASSWORD` | `cambiar_clave_pagos` | Clave de `pagos_app` (la usará `servicio-pagos`, todavía no implementado). **Reemplazar** |
 
 > Las claves se aplican solo cuando se crea el volumen del primario. Si se cambian en `.env` después del primer arranque, los roles existentes conservan la clave anterior: hay que recrear el entorno con `docker compose down -v` (borra los datos).
+
+### RabbitMQ
+
+| Variable | Valor del ejemplo | Qué es |
+|---|---|---|
+| `RABBITMQ_USER` | `saga` | Usuario único del broker: lo usan los servicios y la interfaz de administración |
+| `RABBITMQ_PASSWORD` | `cambiar_clave_rabbitmq` | Clave de ese usuario. **Reemplazar** |
+
+La interfaz de administración está en http://127.0.0.1:15672 y se entra con esas credenciales. Los servicios Java las reciben como `SPRING_RABBITMQ_HOST`, `SPRING_RABBITMQ_USERNAME` y `SPRING_RABBITMQ_PASSWORD` (ver `docker-compose.yml`). Igual que en PostgreSQL, el usuario se crea solo con el volumen vacío.
 
 ### Puertos publicados en el host
 
@@ -182,6 +201,8 @@ Las bases y los roles tienen nombre fijo y los crea [`database/primary-init.sh`]
 | `PRODUCTOS_1_PORT` | `8081` | Acceso directo a la instancia 1 de `servicio-productos` |
 | `PRODUCTOS_2_PORT` | `8082` | Acceso directo a la instancia 2 de `servicio-productos` |
 | `PEDIDOS_PORT` | `8083` | Acceso directo a `servicio-pedidos` |
+| `RABBITMQ_PORT` | `5672` | Puerto AMQP de RabbitMQ |
+| `RABBITMQ_UI_PORT` | `15672` | Interfaz de administración de RabbitMQ |
 
 Si un puerto del host está ocupado (`ports are not available`), cambie el valor correspondiente (por ejemplo `GATEWAY_PORT=18080`). El puerto interno del contenedor no cambia.
 
@@ -208,12 +229,12 @@ Desde la raíz del repositorio, con el `.env` ya creado:
 docker compose up -d --build --wait
 ```
 
-`--wait` devuelve el control cuando todos los contenedores están saludables. La primera vez, construir las imágenes lleva unos 4 minutos; las siguientes veces es mucho más rápido. El orden de arranque lo controlan los healthchecks: Eureka y el primario arrancan primero. El Gateway espera a que Eureka esté saludable; los servicios de negocio esperan a Eureka y al primario, no a las réplicas (el módulo de persistencia las incorpora a la rotación cuando están aptas). Las réplicas esperan al primario y se inicializan solas con una copia base. Son 8 contenedores: `discovery-server`, `api-gateway`, `servicio-productos-1`, `servicio-productos-2`, `servicio-pedidos`, `primary`, `replica1` y `replica2`.
+`--wait` devuelve el control cuando todos los contenedores están saludables. La primera vez, construir las imágenes lleva unos 4 minutos; las siguientes veces es mucho más rápido. El orden de arranque lo controlan los healthchecks: Eureka y el primario arrancan primero. El Gateway espera a que Eureka esté saludable; los servicios de negocio esperan a Eureka y al primario, no a las réplicas (el módulo de persistencia las incorpora a la rotación cuando están aptas) ni a RabbitMQ (deben funcionar aunque el broker esté caído). Las réplicas esperan al primario y se inicializan solas con una copia base. Son 9 contenedores: `discovery-server`, `api-gateway`, `servicio-productos-1`, `servicio-productos-2`, `servicio-pedidos`, `rabbitmq`, `primary`, `replica1` y `replica2`.
 
 ### Verificar
 
 ```bash
-docker compose ps                                    # los 8 deben figurar como (healthy)
+docker compose ps                                    # los 9 deben figurar como (healthy)
 curl http://127.0.0.1:8080/actuator/health           # salud del Gateway: {"status":"UP",...}
 curl http://127.0.0.1:8080/actuator/gateway/routes   # rutas lb:// cargadas
 curl -H "Accept: application/json" http://127.0.0.1:8761/eureka/apps   # registro de Eureka en JSON
@@ -253,7 +274,7 @@ En PowerShell, reemplace `| grep "DB route"` por `| Select-String "DB route"`.
 ### Detener
 
 ```bash
-docker compose down        # detiene y elimina los contenedores; conserva los datos de PostgreSQL
+docker compose down        # detiene y elimina los contenedores; conserva los datos de PostgreSQL y RabbitMQ
 docker compose down -v     # además elimina los volúmenes: reinicio desde cero, borra todos los datos
 ```
 
@@ -327,6 +348,16 @@ docker compose restart servicio-pedidos      # reiniciar un servicio
 - Los contenedores no tienen reinicio automático: una instancia caída hay que iniciarla con `docker compose start`.
 - Si `servicio-productos` no tiene ninguna instancia registrada, `servicio-pedidos` responde `503` al crear pedidos.
 
+### RabbitMQ
+
+```bash
+docker compose stop rabbitmq     # los servicios siguen respondiendo por el Gateway
+docker compose start rabbitmq    # lo recupera
+docker compose ps                # rabbitmq debe figurar (healthy)
+```
+
+La caída del broker no cambia `/actuator/health` de los servicios Java (`management.health.rabbit.enabled=false`).
+
 ### Una réplica PostgreSQL
 
 Con una réplica detenida las lecturas continúan por la otra: `persistence-routing` la excluye de la rotación y, si no queda ninguna, lee del primario. Para recuperarla:
@@ -364,14 +395,15 @@ docker compose down -v
 docker compose up -d --build --wait
 ```
 
-También es necesario si el entorno se creó antes de este esquema de bases y roles, o si se cambiaron las claves del `.env` después del primer arranque.
+También es necesario si el entorno se creó antes de este esquema de bases y roles (por ejemplo, sin `pagos_db`), o si se cambiaron las claves del `.env` después del primer arranque.
 
 ## Solución de problemas
 
 | Síntoma | Causa y solución |
 |---|---|
-| `Defina ... en el archivo .env` | Falta el `.env` o una de las cuatro claves. Ver [Configuración](#configuración) |
+| `Defina ... en el archivo .env` | Falta el `.env` o una de las claves. Ver [Configuración](#configuración) |
 | `ports are not available` | Puerto del host ocupado. Cambiarlo en `.env` (los de PostgreSQL, 5432-5434, no se cambian ahí: liberarlos) |
+| No se puede entrar a la interfaz de RabbitMQ | Si se cambiaron `RABBITMQ_USER` o `RABBITMQ_PASSWORD` después del primer arranque, `docker compose down -v` |
 | `curl` se cuelga con `localhost` | Usar `127.0.0.1` (Windows con Docker Desktop) |
 | `docker compose up --wait` termina con un contenedor `unhealthy` | `docker compose logs <servicio>`. Si la base se creó con claves anteriores, `docker compose down -v` |
 | Un servicio no aparece en Eureka | Esperar ~30 s tras el arranque (registro y consulta cada 5 s) y revisar `docker compose logs <servicio>` |
@@ -391,7 +423,7 @@ También es necesario si el entorno se creó antes de este esquema de bases y ro
 | Actividad anterior (plan, informe P01-P08, evidencias y scripts) | [actividad-anterior/](actividad-anterior/README.md) |
 | PDF, video y participación | Pendiente (issue #12) |
 
-Estos documentos describen el sistema base; lo relativo a la arquitectura orientada a eventos se agregará a medida que se implemente.
+Estos documentos describen el sistema base y la infraestructura de mensajería; el resto de la arquitectura orientada a eventos se agregará a medida que se implemente.
 
 ### Colección de solicitudes
 
