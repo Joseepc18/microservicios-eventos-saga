@@ -2,11 +2,12 @@
 # P08 · Recuperación de réplica.
 # Con replica1 detenida (la deja así P06; si no, este script la detiene), crea pedidos, reinicia
 # replica1 y comprueba que se pone al día por streaming, que el módulo la reincorpora y que vuelve
-# a atender consultas. Evidencia en docs/evidencias/P08.
+# a atender consultas. Salida en target/actividad-anterior/P08 (cambiar con EVIDENCIAS_DIR).
 #
-# Uso: scripts/p08-recuperacion.sh [pedidos_con_la_replica_caida]
+# Uso: actividad-anterior/scripts/p08-recuperacion.sh [pedidos_con_la_replica_caida]
 
-. "$(dirname "$0")/lib/comun.sh"
+. "$(dirname "$0")/../../scripts/lib/comun.sh"
+EVIDENCIAS_DIR="${EVIDENCIAS_DIR:-target/actividad-anterior}"
 PEDIDOS=${1:-5}
 iniciar_evidencia P08 "Recuperación de réplica"
 

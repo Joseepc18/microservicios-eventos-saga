@@ -26,4 +26,4 @@ Tipos habituales: `feat`, `fix`, `docs`, `test`, `refactor`, `chore`.
 - Los scripts `.sh` deben mantener fin de línea LF (ya configurado en `.gitattributes`).
 - Cada servicio accede únicamente a su propia base de datos; no se consultan tablas de otro servicio.
 - Las rutas entre servicios usan nombres lógicos de Eureka, nunca URLs fijas.
-- La evidencia de cada prueba (P01–P08) se registra en `docs/informe-pruebas.md`.
+- La evidencia de cada prueba (P01–P10) se registra en `docs/evidencias/`.

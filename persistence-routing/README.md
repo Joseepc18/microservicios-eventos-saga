@@ -1,5 +1,7 @@
 # persistence-routing
 
+> Las referencias a pruebas P01-P08 corresponden a la [actividad anterior](../actividad-anterior/README.md), no a las pruebas del reto actual.
+
 Librería compartida que envía las **escrituras al primario** de PostgreSQL y reparte las **lecturas de solo lectura entre las réplicas sanas** (round-robin). Si una réplica cae, sale de la rotación y vuelve cuando está apta; las **lecturas críticas** van al primario. La usan `servicio-productos` y `servicio-pedidos`. Los servicios no contienen ninguna lógica de selección de nodo: solo agregan la dependencia, las propiedades y anotan sus transacciones como hacen normalmente.
 
 ## Uso en un servicio

@@ -15,4 +15,4 @@ Closes #
 - [ ] El código compila y los tests pasan.
 - [ ] No se incluyen contraseñas ni secretos.
 - [ ] La documentación afectada está actualizada.
-- [ ] Si aplica, se agregó evidencia en `docs/informe-pruebas.md`.
+- [ ] Si aplica, se agregó evidencia en `docs/evidencias/`.

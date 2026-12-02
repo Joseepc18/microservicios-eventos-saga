@@ -14,7 +14,7 @@ Tres integrantes, tres frentes. Cada frente tiene sus issues en GitHub, etiqueta
 1. **Base:** estructura multi-módulo Maven (Joseepc18). Desbloquea a los demás.
 2. **En paralelo:** Eureka y Gateway (Joseepc18), módulo de persistencia (DayronQV), servicios de negocio (LuisAnchundia). El laboratorio PostgreSQL ya existe en `docker-compose.yml`.
 3. **Integración:** Docker Compose completo con todos los servicios.
-4. **Pruebas P01–P08** con evidencia en `docs/informe-pruebas.md`.
+4. **Pruebas P01–P08** con evidencia en `actividad-anterior/informe-pruebas.md`.
 5. **Documentación final y video.**
 
 ## Rúbrica (100 puntos)

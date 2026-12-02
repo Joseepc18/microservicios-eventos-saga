@@ -31,7 +31,7 @@ import org.springframework.transaction.interceptor.TransactionInterceptor;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * Resiliencia de réplicas (issue #9): caída, exclusión, degradación al primario,
+ * Resiliencia de réplicas: caída, exclusión, degradación al primario,
  * reincorporación, lecturas críticas y reintento. Transacciones reales de Spring con conexiones
  * falsas; la caída de un nodo se simula con {@link RecordingDataSource#setDown(boolean)} y su
  * estado de replicación con una sonda falsa.
