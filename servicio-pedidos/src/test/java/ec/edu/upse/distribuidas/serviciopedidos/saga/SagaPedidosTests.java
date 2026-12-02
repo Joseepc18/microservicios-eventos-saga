@@ -2,8 +2,10 @@ package ec.edu.upse.distribuidas.serviciopedidos.saga;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -15,6 +17,7 @@ import ec.edu.upse.distribuidas.serviciopedidos.cliente.ProductosClient;
 import ec.edu.upse.distribuidas.serviciopedidos.dominio.EstadoPedido;
 import ec.edu.upse.distribuidas.serviciopedidos.dominio.Pedido;
 import ec.edu.upse.distribuidas.serviciopedidos.mensajeria.CodificadorSobre;
+import ec.edu.upse.distribuidas.serviciopedidos.mensajeria.PublicadorConfirmado;
 import ec.edu.upse.distribuidas.serviciopedidos.mensajeria.Sobre;
 import ec.edu.upse.distribuidas.serviciopedidos.repositorio.PedidoRepository;
 import ec.edu.upse.distribuidas.serviciopedidos.repositorio.TransicionPedidoRepository;
@@ -35,6 +38,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 /**
  * La Saga completa publicando a mano los eventos de respuesta, como harían productos y pagos:
@@ -53,13 +57,15 @@ class SagaPedidosTests {
     private PedidoRepository pedidos;
     @Autowired
     private TransicionPedidoRepository historial;
-    @Autowired
+    @MockitoSpyBean
     private CodificadorSobre codificador;
     @Autowired
     private JdbcClient jdbc;
 
     @MockitoBean
     private ProductosClient productos;
+    @MockitoBean
+    private PublicadorConfirmado publicador;
 
     private Pedido pedido;
 
@@ -177,6 +183,31 @@ class SagaPedidosTests {
         verify(tipo).basicNack(ETIQUETAS.get() - 1, false, false);
         verify(inexistente).basicNack(ETIQUETAS.get(), false, false);
         assertThat(estado()).isEqualTo(EstadoPedido.PENDIENTE);
+    }
+
+    @Test
+    void siFallaElComandoSiguienteNoQuedaNiElEstadoNiElRegistroDelEvento() throws IOException {
+        // Falla al preparar el cobro, ya con el estado y el historial cambiados en la transacción.
+        doThrow(new IllegalStateException("sin comando"))
+                .when(codificador).nuevo(eq("pago.comando.procesar"), any(), any());
+
+        entregar(evento("inventario.evento.reservado", Map.of()));
+
+        assertThat(estado()).isEqualTo(EstadoPedido.PENDIENTE);
+        assertThat(transiciones()).hasSize(1);
+        assertThat(tiposEnElOutbox()).containsExactly("inventario.comando.reservar");
+        assertThat(jdbc.sql("SELECT COUNT(*) FROM mensaje_procesado").query(Long.class).single()).isZero();
+        // Es un fallo transitorio: sale una copia por la cola de reintento.
+        verify(publicador).publicar(eq(""), eq("pedidos.eventos.retry"), any());
+    }
+
+    @Test
+    void unMotivoMasLargoQueLaColumnaSeRecorta() throws IOException {
+        recibir("inventario.evento.rechazado", Map.of("motivo", "x".repeat(300)));
+
+        Pedido rechazado = pedidos.findById(pedido.getId()).orElseThrow();
+        assertThat(rechazado.getEstado()).isEqualTo(EstadoPedido.RECHAZADO);
+        assertThat(rechazado.getMotivo()).isEqualTo("x".repeat(255));
     }
 
     /** Un evento nuevo sobre el pedido de la prueba. */
