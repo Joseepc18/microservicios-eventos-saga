@@ -327,7 +327,7 @@ docker build -f discovery-server/Dockerfile -t discovery-server .
 
 Las pruebas P01-P10 de este reto **todavía no están implementadas** (issues #8, #9 y #10). Cada una tendrá su script y su evidencia en `docs/evidencias/`.
 
-Las pruebas P01-P08 de la actividad anterior, con sus scripts, evidencias e informe, están en [actividad-anterior/](actividad-anterior/README.md). Usan otra numeración y no corresponden a las de este reto. Sus scripts describen el sistema de entonces: los que crean pedidos ya no funcionan con el actual (esperan `201` y no envían `medioPagoId`).
+Las pruebas P01-P08 de la actividad anterior, con sus scripts, evidencias e informe, están en [actividad-anterior/](actividad-anterior/README.md). Usan otra numeración y no corresponden a las de este reto. Sus scripts describen el sistema de entonces y no están verificados contra el actual: un pedido ya no queda confirmado al crearlo ni descuenta stock.
 
 ## Recuperación de componentes
 

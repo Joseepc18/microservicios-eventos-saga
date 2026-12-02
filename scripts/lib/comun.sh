@@ -6,6 +6,7 @@
 #   ENV_FILE  archivo de variables para docker compose (por defecto, el .env de la raíz)
 #   GATEWAY   URL base del Gateway (por defecto http://127.0.0.1:${GATEWAY_PORT:-8080})
 #   EVIDENCIAS_DIR  carpeta de evidencias, relativa a la raíz (por defecto docs/evidencias)
+#   MEDIO_PAGO_ID  medio de pago de los pedidos que crea crear_pedido (por defecto mp-demo-1)
 
 set -eu
 
@@ -105,12 +106,13 @@ crear_producto() {
 }
 
 # Crea un pedido y deja su id en $PEDIDO_ID. Uso: crear_pedido <request-id>
+# El pedido se acepta (202) en estado PENDIENTE: la Saga continúa por mensajería.
 crear_pedido() {
-    local r
-    r=$(http POST /api/pedidos "$1" '{"productoId":'"$PRODUCTO_ID"',"cantidad":1}')
+    local r medio=${MEDIO_PAGO_ID:-mp-demo-1}
+    r=$(http POST /api/pedidos "$1" '{"productoId":'"$PRODUCTO_ID"',"cantidad":1,"medioPagoId":"'"$medio"'"}')
     PEDIDO_ID=$(id_respuesta)
     echo "$(hora) POST /api/pedidos [$1] -> $r, pedidoId=$PEDIDO_ID"
-    [ "${r%% *}" = 201 ] && [ -n "$PEDIDO_ID" ] || { echo "No se pudo crear el pedido $1"; exit 1; }
+    [ "${r%% *}" = 202 ] && [ -n "$PEDIDO_ID" ] || { echo "No se pudo crear el pedido $1"; exit 1; }
 }
 
 esperar_saludable() {
