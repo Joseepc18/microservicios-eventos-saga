@@ -25,5 +25,5 @@ Tipos habituales: `feat`, `fix`, `docs`, `test`, `refactor`, `chore`.
 - Nunca versionar contraseñas, tokens ni archivos `.env`. Usar `.env.example` con valores de ejemplo.
 - Los scripts `.sh` deben mantener fin de línea LF (ya configurado en `.gitattributes`).
 - Cada servicio accede únicamente a su propia base de datos; no se consultan tablas de otro servicio.
-- Las rutas entre servicios usan nombres lógicos de Eureka, nunca URLs fijas.
+- Las rutas entre servicios usan nombres lógicos de Eureka, nunca URLs fijas. La excepción es `servicio-pagos`, que no se registra en Eureka y se localiza por su nombre en Compose ([diseño](docs/diseno-eventos.md#6-infraestructura)).
 - La evidencia de cada prueba (P01–P10) se registra en `docs/evidencias/`.

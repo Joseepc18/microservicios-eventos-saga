@@ -18,7 +18,7 @@ Eureka administra el descubrimiento de microservicios. No administra las réplic
 
 ## Decisiones de diseño
 
-1. **Dominio:** pedidos y productos. `servicio-pedidos` necesita el precio de `servicio-productos` (REST, por nombre lógico) y coordina con él la reserva de inventario (mensajería).
+1. **Dominio:** pedidos y productos. `servicio-pedidos` necesita el precio de `servicio-productos` (REST, por nombre lógico) y coordina con él la reserva de inventario (mensajería). Antes de iniciar la Saga valida el medio de pago contra `servicio-pagos` (gRPC).
 2. **Base de datos por servicio:** un único clúster PostgreSQL (1 primario + 2 réplicas) con una base lógica por servicio: `productos_db`, `pedidos_db` y `pagos_db` (esta última, creada para `servicio-pagos`, que todavía no existe). Ningún servicio consulta las tablas de otro.
 3. **Enrutamiento de persistencia:** módulo común con `AbstractRoutingDataSource`. Escrituras al primario; lecturas ordinarias repartidas entre réplicas saludables; lecturas críticas posteriores a una escritura dirigidas al primario.
 4. **Sin failover automático** del primario ni transacciones distribuidas (fuera del alcance de la actividad anterior).
@@ -164,6 +164,17 @@ docker compose down -v
 docker compose up -d --build --wait
 ```
 
+## gRPC: validación del medio de pago
+
+`servicio-pedidos` es cliente de `pagos.v1.ValidacionPagos` ([contrato](../proto/pagos/v1/pagos.proto)). El servidor, `servicio-pagos`, todavía no existe.
+
+- **Código generado en el build:** `protobuf-maven-plugin` genera las clases Java desde `proto/` en `target/`, descargando `protoc` y `protoc-gen-grpc-java` para el sistema operativo. Funciona igual en el equipo y en el `Dockerfile`; no se versiona código generado.
+- **Sin Eureka:** `servicio-pagos` se localiza por su nombre en Compose, `servicio-pagos:9090` (`PAGOS_GRPC_DIRECCION`), sin TLS porque es tráfico interno.
+- **Un canal compartido, perezoso:** no conecta hasta la primera solicitud, así que pedidos arranca sin `servicio-pagos`. No hay `depends_on`.
+- **Deadline de 2 s por llamada** (`pagos.client.deadline`) y sin transacción de base de datos abierta mientras tanto.
+- **Reconexión:** tras varios fallos, gRPC espera cada vez más antes de reconectar (hasta 2 minutos). El cliente reinicia esa espera cuando va a llamar y el canal está en fallo, para usar `servicio-pagos` en cuanto vuelve.
+- **Respuestas:** `valido=false` es `422` y cualquier error gRPC es `503`; nunca se asume éxito ([detalle](api.md#validación-del-medio-de-pago-grpc)).
+
 ## RabbitMQ
 
 Compose levanta un nodo `rabbitmq` (imagen `rabbitmq:4.4-management`) para la mensajería del [diseño](diseno-eventos.md). `servicio-pedidos` declara la topología completa (exchanges `saga.exchange` y `saga.dlx`, y cada cola con su `.retry` y su `.dlq`), publica sus comandos desde el outbox y consume `pedidos.eventos`. `servicio-productos` y `servicio-pagos` todavía no consumen sus colas, así que los comandos esperan en ellas.
@@ -210,15 +221,16 @@ Creación de un pedido (`POST /api/pedidos`), la operación que cruza todos los 
 1. **Cliente a Gateway.** `POST /api/pedidos` con `{"productoId": 1, "cantidad": 2, "medioPagoId": "mp-demo-1"}`. La ruta `/api/pedidos/**` coincide con `lb://servicio-pedidos`; el Gateway quita el prefijo `/api` y elige una instancia registrada en Eureka con su copia local del registro. Eureka no interviene en cada solicitud.
 2. **Gateway a `servicio-pedidos`.** Llega `POST /pedidos`. El `POST` no se reintenta en el Gateway.
 3. **`servicio-pedidos` a `servicio-productos`: precio.** `GET /productos/{id}` a `http://servicio-productos`, un nombre lógico que Spring Cloud LoadBalancer resuelve con el registro de Eureka y reparte entre las dos instancias. La instancia lee el producto en una réplica (lectura ordinaria, `readOnly`). Si no existe responde `404`; si no hay instancias o no responde, `servicio-pedidos` responde `503`.
-4. **Guardado.** En una sola transacción en el **primario** de `pedidos_db`: el pedido `PENDIENTE` con el total (`precio × cantidad`), su primera línea de historial y el comando `inventario.comando.reservar` en el outbox. Durante la llamada HTTP no hay ninguna transacción abierta.
-5. **Respuesta.** `202` con el pedido y `Location`. El broker no interviene en la solicitud.
-6. **Despacho.** Cada segundo, el despachador toma los pendientes (`FOR UPDATE SKIP LOCKED`), los publica en `saga.exchange` y los marca como enviados solo tras la confirmación del broker.
-7. **Respuestas de los participantes.** `servicio-pedidos` consume `pedidos.eventos`. En una transacción registra el `eventId`, cambia el estado con una sentencia condicional, anota el historial y deja el siguiente comando en el outbox; después hace ACK.
-8. **Consulta.** `GET /api/pedidos/{id}?consistencia=fuerte` se atiende desde el primario (lectura crítica, `@ReadFromPrimary`): una réplica con retraso podría no tener el pedido o su último estado. Sin el parámetro, es una lectura ordinaria y, como el listado, se reparte entre las réplicas.
+4. **`servicio-pedidos` a `servicio-pagos`: medio de pago.** `ValidarMedioPago` por gRPC, con el total en centavos, el `correlationId` del pedido y un deadline de 2 s. Un rechazo responde `422`; un error o un timeout, `503`.
+5. **Guardado.** En una sola transacción en el **primario** de `pedidos_db`: el pedido `PENDIENTE` con el total (`precio × cantidad`), su primera línea de historial y el comando `inventario.comando.reservar` en el outbox. Durante las llamadas HTTP y gRPC no hay ninguna transacción abierta.
+6. **Respuesta.** `202` con el pedido y `Location`. El broker no interviene en la solicitud.
+7. **Despacho.** Cada segundo, el despachador toma los pendientes (`FOR UPDATE SKIP LOCKED`), los publica en `saga.exchange` y los marca como enviados solo tras la confirmación del broker.
+8. **Respuestas de los participantes.** `servicio-pedidos` consume `pedidos.eventos`. En una transacción registra el `eventId`, cambia el estado con una sentencia condicional, anota el historial y deja el siguiente comando en el outbox; después hace ACK.
+9. **Consulta.** `GET /api/pedidos/{id}?consistencia=fuerte` se atiende desde el primario (lectura crítica, `@ReadFromPrimary`): una réplica con retraso podría no tener el pedido o su último estado. Sin el parámetro, es una lectura ordinaria y, como el listado, se reparte entre las réplicas.
 
 Estados y transiciones en [api.md](api.md#servicio-pedidos). Qué pasa cuando algo falla:
 
-- **Antes de guardar** (producto inexistente, `servicio-productos` caído): no se crea nada.
+- **Antes de guardar** (producto inexistente, `servicio-productos` caído, medio de pago no válido, `servicio-pagos` caído o lento): no se crea nada.
 - **RabbitMQ caído:** el pedido se crea igual y el comando queda pendiente en el outbox hasta que el broker vuelve.
 - **El proceso cae entre publicar y marcar como enviado:** el mensaje sale otra vez con el mismo `eventId` y el consumidor lo descarta.
 - **Un participante caído:** su comando espera en la cola; el pedido queda en un estado intermedio (la Saga no tiene timeout).

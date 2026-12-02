@@ -1,6 +1,6 @@
 # Diseño de la arquitectura orientada a eventos
 
-Estado: **en implementación**. Están hechas la infraestructura base (RabbitMQ en Compose, `pagos_db` con `pagos_app` y Spring AMQP en los servicios Java con su indicador de salud desactivado) y la parte de `servicio-pedidos` (Saga orquestada, topología completa, Outbox, consumo idempotente, reintentos y DLQ). **Faltan** la reserva y liberación por mensajería en `servicio-productos`, `servicio-pagos` y la validación gRPC del medio de pago (con sus respuestas `422` y `503`), así que un pedido nuevo queda en `PENDIENTE`. El contrato gRPC está en [`proto/pagos/v1/pagos.proto`](../proto/pagos/v1/pagos.proto).
+Estado: **en implementación**. Están hechas la infraestructura base (RabbitMQ en Compose, `pagos_db` con `pagos_app` y Spring AMQP en los servicios Java con su indicador de salud desactivado) y la parte de `servicio-pedidos` (cliente gRPC que valida el medio de pago con sus respuestas `422` y `503`, Saga orquestada, topología completa, Outbox, consumo idempotente, reintentos y DLQ). **Faltan** la reserva y liberación por mensajería en `servicio-productos` y `servicio-pagos`. Sin `servicio-pagos`, `POST /pedidos` responde `503` y no se pueden crear pedidos; la validación contra el servicio Go real todavía no está probada. El contrato gRPC está en [`proto/pagos/v1/pagos.proto`](../proto/pagos/v1/pagos.proto).
 
 ## 1. Proceso de negocio
 
@@ -86,6 +86,24 @@ Cada transición es condicional (`UPDATE ... WHERE estado = <esperado>`) y se re
 | `GET /pedidos/{id}?consistencia=fuerte` | Estado, motivo e historial de transiciones |
 
 La llamada gRPC usa un deadline de 2 s. Ante error o timeout nunca se asume que el medio de pago es válido.
+
+### Validación gRPC: lo que `servicio-pagos` debe respetar
+
+`servicio-pedidos` ya está implementado como cliente con estas condiciones:
+
+| Aspecto | Valor |
+|---|---|
+| Nombre del servicio en Compose | `servicio-pagos` |
+| Puerto gRPC | `9090`, dentro de la red de Compose (no hace falta publicarlo en el host) |
+| Transporte | HTTP/2 sin TLS |
+| Redes | `red_mensajeria` y `red_datos` (`servicio-pedidos` está en las dos) |
+| Método | `pagos.v1.ValidacionPagos/ValidarMedioPago` |
+| Rechazo de negocio | Respuesta correcta (estado `OK`) con `valido=false` y su `motivo` |
+| Fallo (por ejemplo, la base no responde) | Estado gRPC de error; nunca `valido=true` |
+| Tiempo de respuesta | Menos de 2 s, que es el deadline del cliente |
+| `correlation_id` | UUID del pedido en texto; debe aparecer en los logs |
+
+Un rechazo se traduce a `422`; cualquier error gRPC, a `503`. La dirección se puede cambiar con la variable `PAGOS_GRPC_DIRECCION` de `servicio-pedidos` (por defecto `servicio-pagos:9090`). Pedidos no declara `depends_on` hacia `servicio-pagos`: arranca y atiende consultas aunque esté caído.
 
 ## 4. Mensajería
 
@@ -173,7 +191,7 @@ Los tres servicios publican mediante outbox, porque todos cambian estado y deben
 
 - Docker Compose suma `rabbitmq` (con la interfaz de administración) y `servicio-pagos`.
 - `pagos_db` y el rol `pagos_app` se agregan a `database/primary-init.sh`. El script solo corre con el volumen vacío: hay que recrear el entorno con `docker compose down -v`.
-- `servicio-pagos` no se registra en Eureka; se localiza por su nombre en Compose.
+- `servicio-pagos` no se registra en Eureka; se localiza por su nombre en Compose (gRPC en `servicio-pagos:9090`).
 - Los consumidores y el despachador usan siempre el primario.
 - Los tres servicios se reconectan a RabbitMQ sin reiniciarse; `servicio-pagos` sigue atendiendo gRPC aunque el broker esté caído.
 - **Deshabilitar `management.health.rabbit.enabled` en los servicios Java.** El Gateway consulta `/actuator/health`: con el indicador activo, al caer RabbitMQ los servicios se verían caídos, el Gateway dejaría de enviarles solicitudes y no se podría demostrar P08.

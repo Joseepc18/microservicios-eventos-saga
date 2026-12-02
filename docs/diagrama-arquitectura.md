@@ -38,6 +38,7 @@ flowchart LR
     ped -->|"por nombre lógico"| prod1
     ped -->|"por nombre lógico"| prod2
     ped <-->|"mensajes de la Saga"| rabbit
+    ped -.->|"ValidarMedioPago (gRPC)"| pagos["servicio-pagos<br/>gRPC 9090<br/>pendiente"]
 
     gw -.->|"registro y consulta"| eureka
     negocio -.->|"registro, latido y consulta"| eureka
@@ -51,7 +52,8 @@ flowchart LR
 
 Cómo leerlo:
 
-- **Líneas punteadas:** descubrimiento. Cada aplicación se registra en Eureka y envía un latido cada 5 s. El Gateway y `servicio-pedidos` copian el registro cada 5 s y eligen la instancia con su copia local, por lo que Eureka no está en el camino de cada solicitud.
+- **gRPC:** `servicio-pagos` todavía no está en Compose; la línea muestra a quién llama `servicio-pedidos` antes de crear un pedido.
+- **Líneas punteadas hacia Eureka:** descubrimiento. Cada aplicación se registra en Eureka y envía un latido cada 5 s. El Gateway y `servicio-pedidos` copian el registro cada 5 s y eligen la instancia con su copia local, por lo que Eureka no está en el camino de cada solicitud.
 - **Líneas gruesas:** escrituras y lecturas críticas, que van al primario.
 - **Líneas finas hacia las réplicas:** lecturas ordinarias (`@Transactional(readOnly = true)`), repartidas por turnos entre `replica1` y `replica2`. Si ninguna réplica está apta, el módulo las degrada al primario.
 - **Redes:** el Gateway y Eureka solo están en `red_app`; PostgreSQL solo en `red_datos`; RabbitMQ solo en `red_mensajeria`; los servicios de negocio están en las tres. Por eso el Gateway no puede llegar a la base de datos ni al broker.
@@ -90,7 +92,7 @@ Una réplica está apta si responde, sigue en modo recuperación (no fue promovi
 
 ## Secuencia: crear un pedido
 
-`POST /api/pedidos` responde antes de que termine el proceso: la Saga sigue por mensajería. `servicio-productos` y `servicio-pagos` todavía no consumen sus comandos; la parte posterior al `202` describe el [diseño](diseno-eventos.md) y lo que `servicio-pedidos` ya hace con cada respuesta.
+`POST /api/pedidos` responde antes de que termine el proceso: la Saga sigue por mensajería. `servicio-pagos` todavía no existe (hoy la secuencia termina en un `503` en el paso de validación) y `servicio-productos` no consume sus comandos; la parte posterior al `202` describe el [diseño](diseno-eventos.md) y lo que `servicio-pedidos` ya hace con cada respuesta.
 
 ```mermaid
 sequenceDiagram
@@ -107,6 +109,8 @@ sequenceDiagram
     GW->>PE: POST /pedidos (lb://servicio-pedidos, sin el prefijo /api)
     PE->>PR: GET /productos/{id} (precio, por nombre lógico)
     PR-->>PE: 200 (404 si no existe)
+    PE->>PG: ValidarMedioPago (gRPC, deadline 2 s)
+    PG-->>PE: valido (422 si no lo es, 503 ante error o timeout)
     PE->>DBP: una transacción: pedido PENDIENTE, historial y outbox
     PE-->>GW: 202 con Location
     GW-->>C: 202 PENDIENTE
@@ -143,7 +147,8 @@ sequenceDiagram
 
 Puntos que conviene recordar:
 
-- `servicio-pedidos` no abre una transacción durante la llamada HTTP.
+- `servicio-pedidos` no abre una transacción durante las llamadas HTTP y gRPC.
+- Si la validación del medio de pago no termina bien, no se guarda nada: ni pedido ni mensaje.
 - El cambio de estado y el mensaje que provoca se guardan juntos (Transactional Outbox): no puede ocurrir uno sin el otro.
 - La entrega es "al menos una vez"; el consumidor descarta los `eventId` repetidos.
 - La consulta final va al primario porque una réplica con retraso podría no tener el pedido o su último estado.

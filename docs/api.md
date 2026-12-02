@@ -127,9 +127,9 @@ Como las réplicas se actualizan con un pequeño retraso, un `GET` inmediatament
 
 ## servicio-pedidos
 
-Registro de pedidos y **orquestador de la Saga** ([diseño](diseno-eventos.md)). Para crear un pedido consulta el precio en `servicio-productos` por su nombre lógico de Eureka (`http://servicio-productos`, resuelto por Spring Cloud LoadBalancer); el resto del proceso avanza por mensajes de RabbitMQ.
+Registro de pedidos y **orquestador de la Saga** ([diseño](diseno-eventos.md)). Para crear un pedido consulta el precio en `servicio-productos` por su nombre lógico de Eureka (`http://servicio-productos`, resuelto por Spring Cloud LoadBalancer) y valida el medio de pago contra `servicio-pagos` por gRPC; el resto del proceso avanza por mensajes de RabbitMQ.
 
-> **Estado actual:** todavía no existen la reserva de inventario por mensajería en `servicio-productos` (issue #5) ni `servicio-pagos` (issue #7). Por eso **un pedido nuevo queda en `PENDIENTE`**: su comando de reserva espera en la cola `inventario.comandos`. El flujo completo se puede recorrer [publicando a mano los eventos de respuesta](#publicar-a-mano-los-eventos-de-respuesta).
+> **Estado actual:** todavía no existe `servicio-pagos` (validación gRPC, issue #6; cobros, issue #7), así que **`POST /pedidos` responde `503` y no crea el pedido**. Tampoco existe la reserva de inventario por mensajería en `servicio-productos` (issue #5): cuando la validación esté disponible, un pedido nuevo quedará en `PENDIENTE`, con su comando de reserva esperando en la cola `inventario.comandos`, y el resto del flujo se podrá recorrer [publicando a mano los eventos de respuesta](#publicar-a-mano-los-eventos-de-respuesta).
 
 | Desde | Base |
 |---|---|
@@ -180,7 +180,7 @@ Los pedidos anteriores a la Saga los convierte la migración `V2`: `CREADO` pasa
 
 | Método y ruta | Descripción | Éxito | Errores |
 |---|---|---|---|
-| `POST /pedidos` | Acepta un pedido e inicia la Saga | `202` + `Location` | `400`, `404`, `503` |
+| `POST /pedidos` | Valida el medio de pago, acepta el pedido e inicia la Saga | `202` + `Location` | `400`, `404`, `422`, `503` |
 | `GET /pedidos/{id}` | Estado, motivo e historial. `?consistencia=fuerte` lo lee del primario (ver Persistencia) | `200` | `404`, `400` |
 | `GET /pedidos` | Lista los pedidos, sin historial | `200` | |
 
@@ -192,11 +192,14 @@ No hay cancelación de pedidos: cancelar un pedido confirmado exigiría un reemb
 { "productoId": 1, "cantidad": 2, "medioPagoId": "mp-demo-1" }
 ```
 
-`productoId` debe ser positivo, `cantidad` un entero mayor o igual a 1 y `medioPagoId` un texto no vacío de hasta 64 caracteres. El total (`precio × cantidad`) no puede superar `999999999999.99`. **El medio de pago todavía no se valida**: la llamada gRPC a `servicio-pagos` y sus respuestas `422` y `503` son de la issue #4. Pasos:
+`productoId` debe ser positivo, `cantidad` un entero mayor o igual a 1 y `medioPagoId` un texto no vacío de hasta 64 caracteres. El total (`precio × cantidad`) no puede superar `999999999999.99`. Pasos:
 
 1. `GET /productos/{id}` en `servicio-productos` para obtener el precio: `404` si el producto no existe.
-2. En **una sola transacción**: guarda el pedido `PENDIENTE`, la primera línea del historial y el comando `inventario.comando.reservar` en el outbox.
-3. Responde `202` con el pedido y `Location: /pedidos/{id}`.
+2. [`ValidarMedioPago`](#validación-del-medio-de-pago-grpc) en `servicio-pagos` (gRPC): `422` si el medio no sirve para ese total y `503` si no se pudo comprobar.
+3. En **una sola transacción**: guarda el pedido `PENDIENTE`, la primera línea del historial y el comando `inventario.comando.reservar` en el outbox.
+4. Responde `202` con el pedido y `Location: /pedidos/{id}`.
+
+Hasta el paso 3 no se guarda nada ni hay una transacción abierta.
 
 El stock **no** se valida aquí: lo decide `servicio-productos` al reservar, y un rechazo deja el pedido `RECHAZADO` con su motivo. RabbitMQ no interviene en la solicitud: con el broker caído, `POST /pedidos` responde igual y el comando queda pendiente en el outbox.
 
@@ -204,7 +207,30 @@ El stock **no** se valida aquí: lo decide `servicio-productos` al reservar, y u
 |---|---|
 | `400` | Validación fallida, JSON malformado o total fuera de rango |
 | `404` | El producto no existe (o, en `GET /pedidos/{id}`, el pedido) |
+| `422` | `servicio-pagos` rechazó el medio de pago. Mensaje: `Medio de pago no válido: <motivo>`. No se crea el pedido |
 | `503` | `servicio-productos` no tiene instancias, no responde o supera el timeout. Mensaje: `El servicio de productos no está disponible: <causa>`. No se crea el pedido |
+| `503` | `servicio-pagos` no responde, supera los 2 s o devuelve un error gRPC. Mensaje: `El servicio de pagos no está disponible: <causa>`. No se crea el pedido |
+
+#### Validación del medio de pago (gRPC)
+
+`servicio-pedidos` llama a `pagos.v1.ValidacionPagos/ValidarMedioPago` ([contrato](../proto/pagos/v1/pagos.proto)) en `servicio-pagos:9090` (variable `PAGOS_GRPC_DIRECCION`), sin TLS y con un **deadline de 2 s**. Envía `medio_pago_id`, `monto_centavos` (el total en centavos) y el `correlation_id` del pedido. La llamada no cobra ni reserva fondos.
+
+| Respuesta de `servicio-pagos` | HTTP | `message` |
+|---|---|---|
+| `valido = true` | sigue: `202` | |
+| `MOTIVO_RECHAZO_MEDIO_PAGO_INEXISTENTE` | `422` | `Medio de pago no válido: el medio de pago no existe` |
+| `MOTIVO_RECHAZO_MEDIO_PAGO_INACTIVO` | `422` | `Medio de pago no válido: el medio de pago está inactivo` |
+| `MOTIVO_RECHAZO_MONTO_SUPERA_LIMITE` | `422` | `Medio de pago no válido: el monto supera el límite por operación` |
+| `valido = false` sin motivo | `422` | `Medio de pago no válido: servicio-pagos no indicó el motivo` |
+| Sin respuesta en 2 s (`DEADLINE_EXCEEDED`) | `503` | `El servicio de pagos no está disponible: sin respuesta en 2000 ms (timeout)` |
+| Sin conexión (`UNAVAILABLE`) | `503` | `El servicio de pagos no está disponible: sin conexión` |
+| Cualquier otro error gRPC | `503` | `El servicio de pagos no está disponible: respondió con el error gRPC <código>` |
+
+- **Servicio apagado en Compose:** resolver el nombre de un contenedor que no existe o está detenido puede tardar más que el deadline, así que el `503` llega con cualquiera de los dos mensajes, `sin conexión` o `timeout`.
+- **Nunca se asume éxito:** solo `valido = true` permite crear el pedido.
+- **Sin reintentos propios:** el cliente HTTP decide si repite el `POST`. El Gateway no reintenta los `POST`.
+- **Recuperación:** cuando `servicio-pagos` vuelve, la conexión se restablece sin reiniciar `servicio-pedidos`; la primera solicitud puede responder todavía `503`.
+- La validación no garantiza el cobro: el saldo se comprueba al cobrar y, si no alcanza, la Saga compensa.
 
 ### Mensajería
 
@@ -233,7 +259,7 @@ docker compose exec primary sh -c 'psql -U "$POSTGRES_USER" -d pedidos_db -c "SE
 
 #### Publicar a mano los eventos de respuesta
 
-En la interfaz de administración (http://127.0.0.1:15672): **Exchanges → `saga.exchange` → Publish message**, con la routing key igual al tipo y un cuerpo como este (`pedidoId` es el id del pedido; use un `eventId` nuevo en cada evento y repítalo solo para probar duplicados):
+Hace falta un pedido ya creado, y crearlo requiere que la validación del medio de pago responda. En la interfaz de administración (http://127.0.0.1:15672): **Exchanges → `saga.exchange` → Publish message**, con la routing key igual al tipo y un cuerpo como este (`pedidoId` es el id del pedido; use un `eventId` nuevo en cada evento y repítalo solo para probar duplicados):
 
 ```json
 {
@@ -260,9 +286,10 @@ La llamada a `servicio-productos` tiene timeout de conexión de 2 s y de lectura
 
 Cada solicitud tiene un identificador. Si el cliente envía `X-Request-Id` (solo letras, números, `.`, `_` y `-`, hasta 64 caracteres) se conserva; si no, se genera un UUID. Se devuelve en la respuesta, aparece entre corchetes en cada línea de log y `servicio-pedidos` lo reenvía a `servicio-productos`.
 
-Los mensajes usan además el `correlationId` del pedido y el `eventId` de cada mensaje, que aparecen en los logs al crear el pedido, publicar y consumir:
+Los mensajes usan además el `correlationId` del pedido y el `eventId` de cada mensaje, que aparecen en los logs al validar el medio de pago, crear el pedido, publicar y consumir. El `correlationId` viaja también en la solicitud gRPC, así que se puede seguir un pedido en los logs de `servicio-pagos`:
 
 ```
+ INFO [3f2a...] [correlationId=6f1a...] ... PagosClient : Medio de pago validado por servicio-pagos: montoCentavos=149980
  INFO [3f2a...] [correlationId=6f1a...] ... SagaPedidos : Pedido 1 creado: productoId=1 cantidad=2 total=1499.80
  INFO [] [correlationId=6f1a... eventId=9b7c...] ... DespachadorOutbox : Outbox: publicado tipo=inventario.comando.reservar
 ```
