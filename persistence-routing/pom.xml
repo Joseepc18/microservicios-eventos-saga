@@ -6,7 +6,7 @@
 
     <parent>
         <groupId>ec.edu.upse.distribuidas</groupId>
-        <artifactId>microservicios-eureka-gateway-pg</artifactId>
+        <artifactId>microservicios-eventos-saga</artifactId>
         <version>0.1.0-SNAPSHOT</version>
     </parent>
 
