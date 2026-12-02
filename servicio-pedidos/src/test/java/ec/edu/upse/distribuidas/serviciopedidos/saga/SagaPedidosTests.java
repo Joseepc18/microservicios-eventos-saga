@@ -12,6 +12,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.rabbitmq.client.Channel;
+import ec.edu.upse.distribuidas.serviciopedidos.cliente.PagosClient;
 import ec.edu.upse.distribuidas.serviciopedidos.cliente.ProductoDto;
 import ec.edu.upse.distribuidas.serviciopedidos.cliente.ProductosClient;
 import ec.edu.upse.distribuidas.serviciopedidos.dominio.EstadoPedido;
@@ -64,6 +65,9 @@ class SagaPedidosTests {
 
     @MockitoBean
     private ProductosClient productos;
+    /** Simulado: sin comportamiento indicado, el medio de pago se da por validado. */
+    @MockitoBean
+    private PagosClient pagos;
     @MockitoBean
     private PublicadorConfirmado publicador;
 

@@ -13,8 +13,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import ec.edu.upse.distribuidas.serviciopedidos.dominio.EstadoPedido;
 import ec.edu.upse.distribuidas.serviciopedidos.dominio.Pedido;
 import ec.edu.upse.distribuidas.serviciopedidos.dominio.TransicionPedido;
+import ec.edu.upse.distribuidas.serviciopedidos.excepcion.MedioPagoNoValidoException;
 import ec.edu.upse.distribuidas.serviciopedidos.excepcion.PedidoNoEncontradoException;
 import ec.edu.upse.distribuidas.serviciopedidos.excepcion.ProductoNoEncontradoException;
+import ec.edu.upse.distribuidas.serviciopedidos.excepcion.ServicioPagosNoDisponibleException;
 import ec.edu.upse.distribuidas.serviciopedidos.excepcion.ServicioProductosNoDisponibleException;
 import ec.edu.upse.distribuidas.serviciopedidos.excepcion.TotalFueraDeRangoException;
 import ec.edu.upse.distribuidas.serviciopedidos.servicio.DetallePedido;
@@ -121,6 +123,28 @@ class PedidoControllerTests {
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.status").value(503))
                 .andExpect(jsonPath("$.message").value("El servicio de productos no está disponible: timeout"));
+    }
+
+    @Test
+    void unMedioDePagoNoValidoDevuelve422ConElMotivo() throws Exception {
+        when(servicio.crear(1L, 2, "mp-1"))
+                .thenThrow(new MedioPagoNoValidoException("el medio de pago está inactivo"));
+
+        mvc.perform(post("/pedidos").contentType(MediaType.APPLICATION_JSON).content(JSON_VALIDO))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.status").value(422))
+                .andExpect(jsonPath("$.message").value("Medio de pago no válido: el medio de pago está inactivo"));
+    }
+
+    @Test
+    void servicioDePagosNoDisponibleDevuelve503ConMensajeClaro() throws Exception {
+        when(servicio.crear(1L, 2, "mp-1"))
+                .thenThrow(new ServicioPagosNoDisponibleException("sin conexión", null));
+
+        mvc.perform(post("/pedidos").contentType(MediaType.APPLICATION_JSON).content(JSON_VALIDO))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.status").value(503))
+                .andExpect(jsonPath("$.message").value("El servicio de pagos no está disponible: sin conexión"));
     }
 
     @Test

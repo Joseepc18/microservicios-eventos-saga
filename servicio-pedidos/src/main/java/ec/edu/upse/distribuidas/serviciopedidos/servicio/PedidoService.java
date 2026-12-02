@@ -1,6 +1,7 @@
 package ec.edu.upse.distribuidas.serviciopedidos.servicio;
 
 import ec.edu.upse.distribuidas.persistencerouting.ReadFromPrimary;
+import ec.edu.upse.distribuidas.serviciopedidos.cliente.PagosClient;
 import ec.edu.upse.distribuidas.serviciopedidos.cliente.ProductoDto;
 import ec.edu.upse.distribuidas.serviciopedidos.cliente.ProductosClient;
 import ec.edu.upse.distribuidas.serviciopedidos.dominio.Pedido;
@@ -23,22 +24,25 @@ public class PedidoService {
     private final PedidoRepository repositorio;
     private final TransicionPedidoRepository historial;
     private final ProductosClient productos;
+    private final PagosClient pagos;
     private final SagaPedidos saga;
 
     public PedidoService(PedidoRepository repositorio, TransicionPedidoRepository historial,
-                         ProductosClient productos, SagaPedidos saga) {
+                         ProductosClient productos, PagosClient pagos, SagaPedidos saga) {
         this.repositorio = repositorio;
         this.historial = historial;
         this.productos = productos;
+        this.pagos = pagos;
         this.saga = saga;
     }
 
     /**
-     * Crea un pedido: consulta el precio por REST e inicia la Saga. El stock no se valida aquí: lo
+     * Crea un pedido: consulta el precio por REST, valida el medio de pago por gRPC e inicia la
+     * Saga. Si la validación no termina bien, no se guarda nada. El stock no se valida aquí: lo
      * decide servicio-productos al reservar.
      *
      * <p>Este método no abre una transacción, para no mantener una conexión de base de datos durante
-     * la llamada HTTP; la transacción es la de {@link SagaPedidos#iniciar}.
+     * las llamadas remotas; la transacción es la de {@link SagaPedidos#iniciar}.
      */
     public Pedido crear(Long productoId, int cantidad, String medioPagoId) {
         ProductoDto producto = productos.obtener(productoId);
@@ -46,7 +50,11 @@ public class PedidoService {
         if (total.compareTo(TOTAL_MAXIMO) > 0) {
             throw new TotalFueraDeRangoException(TOTAL_MAXIMO);
         }
-        return saga.iniciar(new Pedido(productoId, cantidad, total, medioPagoId));
+        // El pedido se construye antes de validar porque ahí nace su correlationId, que acompaña
+        // también a la llamada gRPC.
+        Pedido nuevo = new Pedido(productoId, cantidad, total, medioPagoId);
+        pagos.validar(medioPagoId, total.movePointRight(2).longValueExact(), nuevo.getCorrelationId());
+        return saga.iniciar(nuevo);
     }
 
     /**

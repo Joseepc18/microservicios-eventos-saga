@@ -153,6 +153,9 @@ services:
       SERVER_PORT: "8083"
       INSTANCE_ID: ${PEDIDOS_INSTANCE_ID:-pedidos-1}
       EUREKA_INSTANCE_HOSTNAME: servicio-pedidos
+      # gRPC de validación del medio de pago. servicio-pagos todavía no está en este archivo, así
+      # que POST /pedidos responde 503. No lleva depends_on: pedidos arranca sin él.
+      PAGOS_GRPC_DIRECCION: ${PAGOS_GRPC_DIRECCION:-servicio-pagos:9090}
     ports:
       - "${PEDIDOS_PORT:-8083}:8083"
     depends_on:
