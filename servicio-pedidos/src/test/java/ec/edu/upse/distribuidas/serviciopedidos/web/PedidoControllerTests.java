@@ -2,6 +2,7 @@ package ec.edu.upse.distribuidas.serviciopedidos.web;
 
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -9,11 +10,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import ec.edu.upse.distribuidas.serviciopedidos.dominio.EstadoPedido;
 import ec.edu.upse.distribuidas.serviciopedidos.dominio.Pedido;
+import ec.edu.upse.distribuidas.serviciopedidos.dominio.TransicionPedido;
 import ec.edu.upse.distribuidas.serviciopedidos.excepcion.PedidoNoEncontradoException;
 import ec.edu.upse.distribuidas.serviciopedidos.excepcion.ProductoNoEncontradoException;
 import ec.edu.upse.distribuidas.serviciopedidos.excepcion.ServicioProductosNoDisponibleException;
-import ec.edu.upse.distribuidas.serviciopedidos.excepcion.StockInsuficienteException;
+import ec.edu.upse.distribuidas.serviciopedidos.servicio.DetallePedido;
 import ec.edu.upse.distribuidas.serviciopedidos.servicio.PedidoService;
 import java.math.BigDecimal;
 import java.util.List;
@@ -29,7 +32,7 @@ import org.springframework.test.web.servlet.MockMvc;
 @Import({ManejadorErrores.class, TrazaFilter.class})
 class PedidoControllerTests {
 
-    private static final String JSON_VALIDO = "{\"productoId\":1,\"cantidad\":2}";
+    private static final String JSON_VALIDO = "{\"productoId\":1,\"cantidad\":2,\"medioPagoId\":\"mp-1\"}";
 
     @Autowired
     private MockMvc mvc;
@@ -38,24 +41,43 @@ class PedidoControllerTests {
     private PedidoService servicio;
 
     private static Pedido pedido() {
-        return new Pedido(1L, 2, new BigDecimal("25.00"));
+        return new Pedido(1L, 2, new BigDecimal("25.00"), "mp-1");
+    }
+
+    private static DetallePedido detalle() {
+        return new DetallePedido(pedido(),
+                List.of(new TransicionPedido(1L, null, EstadoPedido.PENDIENTE, null)));
     }
 
     @Test
-    void crearDevuelve201ConLocationYHeaders() throws Exception {
-        when(servicio.crear(1L, 2)).thenReturn(pedido());
+    void crearDevuelve202ConElPedidoPendienteLocationYHeaders() throws Exception {
+        when(servicio.crear(1L, 2, "mp-1")).thenReturn(pedido());
 
         mvc.perform(post("/pedidos").contentType(MediaType.APPLICATION_JSON).content(JSON_VALIDO))
-                .andExpect(status().isCreated())
+                .andExpect(status().isAccepted())
+                .andExpect(header().exists("Location"))
                 .andExpect(header().string("X-Instance-Id", "test-1"))
                 .andExpect(header().exists("X-Request-Id"))
                 .andExpect(jsonPath("$.total").value(25.00))
-                .andExpect(jsonPath("$.estado").value("CREADO"));
+                .andExpect(jsonPath("$.estado").value("PENDIENTE"))
+                .andExpect(jsonPath("$.medioPagoId").value("mp-1"))
+                .andExpect(jsonPath("$.correlationId").isNotEmpty())
+                .andExpect(jsonPath("$.historial").doesNotExist());
+    }
+
+    @Test
+    void sinMedioDePagoDevuelve400() throws Exception {
+        mvc.perform(post("/pedidos").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"productoId\":1,\"cantidad\":2}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.startsWith("medioPagoId")));
+
+        verifyNoInteractions(servicio);
     }
 
     @Test
     void conservaElRequestIdRecibido() throws Exception {
-        when(servicio.crear(1L, 2)).thenReturn(pedido());
+        when(servicio.crear(1L, 2, "mp-1")).thenReturn(pedido());
 
         mvc.perform(post("/pedidos").header("X-Request-Id", "req-42")
                         .contentType(MediaType.APPLICATION_JSON).content(JSON_VALIDO))
@@ -73,7 +95,7 @@ class PedidoControllerTests {
 
     @Test
     void productoInexistenteDevuelve404() throws Exception {
-        when(servicio.crear(1L, 2)).thenThrow(new ProductoNoEncontradoException(1L));
+        when(servicio.crear(1L, 2, "mp-1")).thenThrow(new ProductoNoEncontradoException(1L));
 
         mvc.perform(post("/pedidos").contentType(MediaType.APPLICATION_JSON).content(JSON_VALIDO))
                 .andExpect(status().isNotFound())
@@ -81,17 +103,8 @@ class PedidoControllerTests {
     }
 
     @Test
-    void stockInsuficienteDevuelve409() throws Exception {
-        when(servicio.crear(1L, 2)).thenThrow(new StockInsuficienteException(1L, 2));
-
-        mvc.perform(post("/pedidos").contentType(MediaType.APPLICATION_JSON).content(JSON_VALIDO))
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.status").value(409));
-    }
-
-    @Test
     void servicioDeProductosNoDisponibleDevuelve503ConMensajeClaro() throws Exception {
-        when(servicio.crear(1L, 2)).thenThrow(new ServicioProductosNoDisponibleException("timeout", null));
+        when(servicio.crear(1L, 2, "mp-1")).thenThrow(new ServicioProductosNoDisponibleException("timeout", null));
 
         mvc.perform(post("/pedidos").contentType(MediaType.APPLICATION_JSON).content(JSON_VALIDO))
                 .andExpect(status().isServiceUnavailable())
@@ -121,9 +134,12 @@ class PedidoControllerTests {
 
     @Test
     void obtenerSinParametroEsUnaLecturaOrdinaria() throws Exception {
-        when(servicio.obtener(1L)).thenReturn(pedido());
+        when(servicio.obtener(1L)).thenReturn(detalle());
 
-        mvc.perform(get("/pedidos/1")).andExpect(status().isOk()).andExpect(jsonPath("$.estado").value("CREADO"));
+        mvc.perform(get("/pedidos/1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.estado").value("PENDIENTE"))
+                .andExpect(jsonPath("$.historial[0].estado").value("PENDIENTE"));
 
         verify(servicio).obtener(1L);
         verify(servicio, never()).obtenerDesdePrimario(1L);
@@ -131,7 +147,7 @@ class PedidoControllerTests {
 
     @Test
     void obtenerConConsistenciaFuerteLeeDelPrimario() throws Exception {
-        when(servicio.obtenerDesdePrimario(1L)).thenReturn(pedido());
+        when(servicio.obtenerDesdePrimario(1L)).thenReturn(detalle());
 
         mvc.perform(get("/pedidos/1").param("consistencia", "fuerte")).andExpect(status().isOk());
 

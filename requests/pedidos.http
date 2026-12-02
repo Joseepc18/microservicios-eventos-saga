@@ -1,21 +1,24 @@
 # servicio-pedidos a través del Gateway. Documentación: docs/api.md.
 # Ejecutar en orden: las solicitudes siguientes usan el pedido creado por "Crear pedido".
-# Crear un pedido llama a servicio-productos (descubierto por Eureka) y descuenta stock del producto 2.
+# Crear un pedido consulta el precio en servicio-productos e inicia la Saga por mensajería.
+# Mientras no existan la reserva por mensajería (#5) ni servicio-pagos (#7), el pedido queda PENDIENTE.
+# Para recorrer la Saga a mano, ver "Publicar a mano los eventos de respuesta" en docs/api.md.
 
 @gateway = http://127.0.0.1:8080
 
-### Crear pedido (total = precio x cantidad; descuenta 4 unidades del producto 2)
+### Crear pedido (responde 202 con el pedido PENDIENTE y el header Location; total = precio x cantidad)
 # @name crearPedido
-# Esperado: 201
+# Esperado: 202
 POST {{gateway}}/api/pedidos
 Content-Type: application/json
 
 {
   "productoId": 2,
-  "cantidad": 4
+  "cantidad": 4,
+  "medioPagoId": "mp-demo-1"
 }
 
-### Obtener el pedido recién creado (lectura crítica: ?consistencia=fuerte se atiende desde el primario)
+### Estado, motivo e historial (lectura crítica: ?consistencia=fuerte se atiende desde el primario)
 # Esperado: 200
 GET {{gateway}}/api/pedidos/{{crearPedido.response.body.$.id}}?consistencia=fuerte
 
@@ -23,21 +26,18 @@ GET {{gateway}}/api/pedidos/{{crearPedido.response.body.$.id}}?consistencia=fuer
 # Esperado: 200 (si la réplica ya aplicó el WAL; justo después de crearlo podría ser 404)
 GET {{gateway}}/api/pedidos/{{crearPedido.response.body.$.id}}
 
-### Listar pedidos
+### Listar pedidos (sin historial)
 # Esperado: 200
 GET {{gateway}}/api/pedidos
 
 ### Crear pedido con un X-Request-Id propio (queda en los logs de servicio-pedidos y servicio-productos)
-# Esperado: 201
+# Esperado: 202
 POST {{gateway}}/api/pedidos
 Content-Type: application/json
 X-Request-Id: prueba-p04-1
 
 {
   "productoId": 2,
-  "cantidad": 1
+  "cantidad": 1,
+  "medioPagoId": "mp-demo-1"
 }
-
-### Comprobar el descuento de stock en servicio-productos
-# Esperado: 200
-GET {{gateway}}/api/productos/2

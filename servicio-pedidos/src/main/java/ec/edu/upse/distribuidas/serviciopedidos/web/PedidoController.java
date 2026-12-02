@@ -1,6 +1,6 @@
 package ec.edu.upse.distribuidas.serviciopedidos.web;
 
-import ec.edu.upse.distribuidas.serviciopedidos.dominio.Pedido;
+import ec.edu.upse.distribuidas.serviciopedidos.servicio.DetallePedido;
 import ec.edu.upse.distribuidas.serviciopedidos.servicio.PedidoService;
 import jakarta.validation.Valid;
 import java.net.URI;
@@ -26,27 +26,34 @@ public class PedidoController {
         this.servicio = servicio;
     }
 
+    /**
+     * Acepta el pedido y responde {@code 202}: queda {@code PENDIENTE} y la Saga continúa por
+     * mensajería. El resultado se consulta en la URL del header {@code Location}.
+     */
     @PostMapping
     public ResponseEntity<PedidoResponse> crear(@Valid @RequestBody PedidoRequest datos) {
-        PedidoResponse creado = PedidoResponse.de(servicio.crear(datos.productoId(), datos.cantidad()));
-        return ResponseEntity.created(URI.create("/pedidos/" + creado.id())).body(creado);
+        PedidoResponse aceptado = PedidoResponse.de(
+                servicio.crear(datos.productoId(), datos.cantidad(), datos.medioPagoId()));
+        return ResponseEntity.accepted()
+                .location(URI.create("/pedidos/" + aceptado.id()))
+                .body(aceptado);
     }
 
     /**
-     * Obtiene un pedido. Por defecto es una lectura ordinaria, atendida por una réplica
+     * Obtiene un pedido con su historial de transiciones. Por defecto es una lectura ordinaria, atendida por una réplica
      * ({@code consistencia=eventual}). Con {@code consistencia=fuerte} es una lectura crítica,
      * atendida por el primario: la que debe usar quien acaba de crear el pedido.
      */
     @GetMapping("/{id}")
     public PedidoResponse obtener(@PathVariable Long id,
                                   @RequestParam(defaultValue = "eventual") String consistencia) {
-        Pedido pedido = switch (consistencia) {
+        DetallePedido detalle = switch (consistencia) {
             case "eventual" -> servicio.obtener(id);
             case "fuerte" -> servicio.obtenerDesdePrimario(id);
             default -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "consistencia debe ser 'eventual' o 'fuerte'");
         };
-        return PedidoResponse.de(pedido);
+        return PedidoResponse.de(detalle);
     }
 
     @GetMapping

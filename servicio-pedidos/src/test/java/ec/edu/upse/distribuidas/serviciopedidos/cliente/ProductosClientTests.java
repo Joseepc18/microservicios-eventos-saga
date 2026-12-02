@@ -2,20 +2,16 @@ package ec.edu.upse.distribuidas.serviciopedidos.cliente;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.springframework.test.web.client.match.MockRestRequestMatchers.content;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withException;
-import static org.springframework.test.web.client.response.MockRestResponseCreators.withNoContent;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withResourceNotFound;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withServerError;
-import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 import ec.edu.upse.distribuidas.serviciopedidos.excepcion.ProductoNoEncontradoException;
 import ec.edu.upse.distribuidas.serviciopedidos.excepcion.ServicioProductosNoDisponibleException;
-import ec.edu.upse.distribuidas.serviciopedidos.excepcion.StockInsuficienteException;
 import java.io.IOException;
 import java.math.BigDecimal;
 import org.junit.jupiter.api.AfterEach;
@@ -23,7 +19,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.slf4j.MDC;
 import org.springframework.http.HttpMethod;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
@@ -62,7 +57,6 @@ class ProductosClientTests {
 
         assertThat(producto.nombre()).isEqualTo("Mouse");
         assertThat(producto.precio()).isEqualByComparingTo(new BigDecimal("12.50"));
-        assertThat(producto.stock()).isEqualTo(150);
         servidor.verify();
     }
 
@@ -87,42 +81,6 @@ class ProductosClientTests {
 
         assertThatThrownBy(() -> cliente.obtener(1L))
                 .isInstanceOf(ServicioProductosNoDisponibleException.class);
-    }
-
-    @Test
-    void descontarStockEnviaElPatchConLaCantidad() {
-        servidor.expect(requestTo(BASE + "/productos/1/stock"))
-                .andExpect(method(HttpMethod.PATCH))
-                .andExpect(content().json("{\"cantidad\":3}"))
-                .andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
-
-        cliente.descontarStock(1L, 3);
-
-        servidor.verify();
-    }
-
-    @Test
-    void descontarStockConConflictoLanzaStockInsuficiente() {
-        servidor.expect(requestTo(BASE + "/productos/1/stock")).andRespond(withStatus(HttpStatus.CONFLICT));
-
-        assertThatThrownBy(() -> cliente.descontarStock(1L, 500)).isInstanceOf(StockInsuficienteException.class);
-    }
-
-    @Test
-    void descontarStockDeProductoInexistenteLanzaNoEncontrado() {
-        servidor.expect(requestTo(BASE + "/productos/9/stock")).andRespond(withResourceNotFound());
-
-        assertThatThrownBy(() -> cliente.descontarStock(9L, 1)).isInstanceOf(ProductoNoEncontradoException.class);
-    }
-
-    @Test
-    void descontarStockNoSeReintentaSiElServicioFalla() {
-        // expect() una sola vez: un segundo intento haría fallar la prueba con "no further requests expected".
-        servidor.expect(requestTo(BASE + "/productos/1/stock")).andRespond(withServerError());
-
-        assertThatThrownBy(() -> cliente.descontarStock(1L, 1))
-                .isInstanceOf(ServicioProductosNoDisponibleException.class);
-        servidor.verify();
     }
 
     @Test

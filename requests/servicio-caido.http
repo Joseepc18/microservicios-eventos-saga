@@ -22,7 +22,8 @@ Content-Type: application/json
 
 {
   "productoId": 2,
-  "cantidad": 1
+  "cantidad": 1,
+  "medioPagoId": "mp-demo-1"
 }
 
 ### Consultar productos sin instancias disponibles (el Gateway responde 503)

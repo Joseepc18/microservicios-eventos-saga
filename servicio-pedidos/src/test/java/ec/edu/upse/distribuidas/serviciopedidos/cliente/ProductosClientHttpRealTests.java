@@ -18,13 +18,12 @@ import org.springframework.web.client.RestClient;
 
 /**
  * Cliente armado con la misma fábrica de producción contra un servidor HTTP real y local.
- * Cubre lo que un cliente simulado no puede detectar: el método PATCH sobre HTTP real y los timeouts.
+ * Cubre lo que un cliente simulado no puede detectar: las cabeceras sobre HTTP real y los timeouts.
  */
 class ProductosClientHttpRealTests {
 
     private HttpServer servidor;
     private final AtomicReference<String> metodo = new AtomicReference<>();
-    private final AtomicReference<String> cuerpo = new AtomicReference<>();
     private final AtomicReference<String> requestId = new AtomicReference<>();
     private volatile long demoraMs = 0;
 
@@ -34,7 +33,6 @@ class ProductosClientHttpRealTests {
         servidor.createContext("/productos", exchange -> {
             metodo.set(exchange.getRequestMethod());
             requestId.set(exchange.getRequestHeaders().getFirst("X-Request-Id"));
-            cuerpo.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
             try {
                 Thread.sleep(demoraMs);
             } catch (InterruptedException e) {
@@ -62,20 +60,12 @@ class ProductosClientHttpRealTests {
     }
 
     @Test
-    void elPatchLlegaAlServidorConSuCuerpoYElRequestId() {
+    void elGetLlegaConElRequestIdYDevuelveElProducto() {
         MDC.put("requestId", "real-1");
 
-        cliente(Duration.ofSeconds(5)).descontarStock(1L, 3);
-
-        assertThat(metodo.get()).isEqualTo("PATCH");
-        assertThat(cuerpo.get()).contains("\"cantidad\":3");
-        assertThat(requestId.get()).isEqualTo("real-1");
-    }
-
-    @Test
-    void elGetDevuelveElProducto() {
         assertThat(cliente(Duration.ofSeconds(5)).obtener(1L).nombre()).isEqualTo("Mouse");
         assertThat(metodo.get()).isEqualTo("GET");
+        assertThat(requestId.get()).isEqualTo("real-1");
     }
 
     @Test
