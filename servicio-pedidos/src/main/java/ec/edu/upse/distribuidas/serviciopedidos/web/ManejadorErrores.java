@@ -1,10 +1,9 @@
 package ec.edu.upse.distribuidas.serviciopedidos.web;
 
-import ec.edu.upse.distribuidas.serviciopedidos.excepcion.PedidoNoCancelableException;
 import ec.edu.upse.distribuidas.serviciopedidos.excepcion.PedidoNoEncontradoException;
 import ec.edu.upse.distribuidas.serviciopedidos.excepcion.ProductoNoEncontradoException;
 import ec.edu.upse.distribuidas.serviciopedidos.excepcion.ServicioProductosNoDisponibleException;
-import ec.edu.upse.distribuidas.serviciopedidos.excepcion.StockInsuficienteException;
+import ec.edu.upse.distribuidas.serviciopedidos.excepcion.TotalFueraDeRangoException;
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.Instant;
 import java.util.stream.Collectors;
@@ -18,7 +17,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
-/** Respuestas de error JSON uniformes: 400, 404, 409, 503 y 500. */
+/** Respuestas de error JSON uniformes: 400, 404, 503 y 500. */
 @RestControllerAdvice
 public class ManejadorErrores {
 
@@ -27,11 +26,6 @@ public class ManejadorErrores {
     @ExceptionHandler({PedidoNoEncontradoException.class, ProductoNoEncontradoException.class})
     public ResponseEntity<ErrorResponse> noEncontrado(RuntimeException ex, HttpServletRequest req) {
         return responder(HttpStatus.NOT_FOUND, ex.getMessage(), req);
-    }
-
-    @ExceptionHandler({StockInsuficienteException.class, PedidoNoCancelableException.class})
-    public ResponseEntity<ErrorResponse> conflicto(RuntimeException ex, HttpServletRequest req) {
-        return responder(HttpStatus.CONFLICT, ex.getMessage(), req);
     }
 
     @ExceptionHandler(ServicioProductosNoDisponibleException.class)
@@ -48,6 +42,11 @@ public class ManejadorErrores {
                 .sorted()
                 .collect(Collectors.joining("; "));
         return responder(HttpStatus.BAD_REQUEST, detalle, req);
+    }
+
+    @ExceptionHandler(TotalFueraDeRangoException.class)
+    public ResponseEntity<ErrorResponse> totalFueraDeRango(TotalFueraDeRangoException ex, HttpServletRequest req) {
+        return responder(HttpStatus.BAD_REQUEST, ex.getMessage(), req);
     }
 
     @ExceptionHandler(HttpMessageNotReadableException.class)

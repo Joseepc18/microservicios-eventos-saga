@@ -50,7 +50,7 @@ Content-Type: application/json
   "cantidad": 5
 }
 
-### Reponer stock del producto creado (25 -> 27). Es la operación que usa servicio-pedidos al cancelar
+### Reponer stock del producto creado (25 -> 27). Ningún servicio la llama
 # Esperado: 200
 PATCH {{gateway}}/api/productos/{{crearProducto.response.body.$.id}}/stock/reponer
 Content-Type: application/json

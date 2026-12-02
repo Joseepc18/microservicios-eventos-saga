@@ -2,8 +2,6 @@ package ec.edu.upse.distribuidas.serviciopedidos.cliente;
 
 import ec.edu.upse.distribuidas.serviciopedidos.excepcion.ProductoNoEncontradoException;
 import ec.edu.upse.distribuidas.serviciopedidos.excepcion.ServicioProductosNoDisponibleException;
-import ec.edu.upse.distribuidas.serviciopedidos.excepcion.StockInsuficienteException;
-import java.util.Map;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.ResourceAccessException;
@@ -29,42 +27,6 @@ public class ProductosClient {
     public ProductoDto obtener(Long id) {
         try {
             return rest.get().uri("/productos/{id}", id).retrieve().body(ProductoDto.class);
-        } catch (HttpClientErrorException.NotFound e) {
-            throw new ProductoNoEncontradoException(id);
-        } catch (RuntimeException e) {
-            throw noDisponible(e);
-        }
-    }
-
-    /**
-     * Descuenta stock. No se reintenta (el reintento del LoadBalancer solo cubre GET): repetir un
-     * PATCH podría descontar dos veces.
-     */
-    public void descontarStock(Long id, int cantidad) {
-        try {
-            rest.patch().uri("/productos/{id}/stock", id)
-                    .body(Map.of("cantidad", cantidad))
-                    .retrieve()
-                    .toBodilessEntity();
-        } catch (HttpClientErrorException.NotFound e) {
-            throw new ProductoNoEncontradoException(id);
-        } catch (HttpClientErrorException.Conflict e) {
-            throw new StockInsuficienteException(id, cantidad);
-        } catch (RuntimeException e) {
-            throw noDisponible(e);
-        }
-    }
-
-    /**
-     * Repone stock al cancelar un pedido. No se reintenta: repetir el PATCH podría reponer dos
-     * veces.
-     */
-    public void reponerStock(Long id, int cantidad) {
-        try {
-            rest.patch().uri("/productos/{id}/stock/reponer", id)
-                    .body(Map.of("cantidad", cantidad))
-                    .retrieve()
-                    .toBodilessEntity();
         } catch (HttpClientErrorException.NotFound e) {
             throw new ProductoNoEncontradoException(id);
         } catch (RuntimeException e) {

@@ -11,15 +11,14 @@ import org.springframework.transaction.annotation.Transactional;
 public interface PedidoRepository extends JpaRepository<Pedido, Long> {
 
     /**
-     * Cambia el estado solo si el pedido sigue en {@code actual}, en una sola sentencia atómica (en
-     * el primario, porque es una escritura). Si dos solicitudes cancelan el mismo pedido a la vez,
-     * solo una cambia la fila: la otra recibe 0 y no repone stock por segunda vez.
+     * Cambia el estado solo si el pedido sigue en {@code actual}, en una sola sentencia atómica: un
+     * evento atrasado o simultáneo no puede mover el pedido desde otro estado.
      *
      * @return filas afectadas (0 si el pedido no existe o ya no estaba en {@code actual})
      */
     @Transactional
     @Modifying(clearAutomatically = true, flushAutomatically = true)
-    @Query("UPDATE Pedido p SET p.estado = :nuevo WHERE p.id = :id AND p.estado = :actual")
+    @Query("UPDATE Pedido p SET p.estado = :nuevo, p.motivo = :motivo WHERE p.id = :id AND p.estado = :actual")
     int cambiarEstado(@Param("id") Long id, @Param("actual") EstadoPedido actual,
-                      @Param("nuevo") EstadoPedido nuevo);
+                      @Param("nuevo") EstadoPedido nuevo, @Param("motivo") String motivo);
 }

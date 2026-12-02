@@ -21,7 +21,8 @@ Content-Type: application/json
 
 {
   "productoId": 99999,
-  "cantidad": 1
+  "cantidad": 1,
+  "medioPagoId": "mp-demo-1"
 }
 
 ### Ruta que no existe
@@ -38,35 +39,6 @@ Content-Type: application/json
 {
   "cantidad": 99999
 }
-
-### Crear un pedido sin stock suficiente (no se descuenta nada ni se guarda el pedido)
-# Esperado: 409
-POST {{gateway}}/api/pedidos
-Content-Type: application/json
-
-{
-  "productoId": 1,
-  "cantidad": 99999
-}
-
-### Pedido auxiliar para probar la doble cancelación
-# @name pedidoAuxiliar
-# Esperado: 201
-POST {{gateway}}/api/pedidos
-Content-Type: application/json
-
-{
-  "productoId": 2,
-  "cantidad": 1
-}
-
-### Primera cancelación
-# Esperado: 200
-PATCH {{gateway}}/api/pedidos/{{pedidoAuxiliar.response.body.$.id}}/cancelar
-
-### Cancelar un pedido ya cancelado
-# Esperado: 409
-PATCH {{gateway}}/api/pedidos/{{pedidoAuxiliar.response.body.$.id}}/cancelar
 
 # ------------------------------------------------------------------ 400
 
@@ -97,7 +69,18 @@ Content-Type: application/json
 
 {
   "productoId": -1,
-  "cantidad": 0
+  "cantidad": 0,
+  "medioPagoId": "mp-demo-1"
+}
+
+### Pedido sin medio de pago
+# Esperado: 400
+POST {{gateway}}/api/pedidos
+Content-Type: application/json
+
+{
+  "productoId": 2,
+  "cantidad": 1
 }
 
 ### JSON mal formado

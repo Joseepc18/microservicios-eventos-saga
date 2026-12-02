@@ -1,6 +1,6 @@
 # Diseño de la arquitectura orientada a eventos
 
-Estado: **propuesta para revisión del equipo**. De lo descrito aquí solo está implementada la infraestructura base (RabbitMQ en Compose, `pagos_db` con `pagos_app` y Spring AMQP en los servicios Java con su indicador de salud desactivado); no hay topología, mensajería, Saga, Outbox ni `servicio-pagos`. El contrato gRPC está en [`proto/pagos/v1/pagos.proto`](../proto/pagos/v1/pagos.proto).
+Estado: **en implementación**. Están hechas la infraestructura base (RabbitMQ en Compose, `pagos_db` con `pagos_app` y Spring AMQP en los servicios Java con su indicador de salud desactivado) y la parte de `servicio-pedidos` (Saga orquestada, topología completa, Outbox, consumo idempotente, reintentos y DLQ). **Faltan** la reserva y liberación por mensajería en `servicio-productos`, `servicio-pagos` y la validación gRPC del medio de pago (con sus respuestas `422` y `503`), así que un pedido nuevo queda en `PENDIENTE`. El contrato gRPC está en [`proto/pagos/v1/pagos.proto`](../proto/pagos/v1/pagos.proto).
 
 ## 1. Proceso de negocio
 
@@ -114,9 +114,18 @@ La llamada gRPC usa un deadline de 2 s. Ante error o timeout nunca se asume que 
 | `pago.evento.aprobado` | pagos | pedidos | `pedidoId`, `cobroId` |
 | `pago.evento.rechazado` | pagos | pedidos | `pedidoId`, `motivo` |
 
+Reglas del formato, comunes a los tres servicios:
+
+- El cuerpo es un objeto JSON plano en UTF-8, sin cabeceras de tipos de Java. Los cinco campos del sobre son obligatorios y `datos` es siempre un objeto.
+- `eventId` y `correlationId` son UUID en texto. Cada mensaje nuevo lleva su propio `eventId`; un evento de respuesta **copia el `correlationId` del comando** que lo origina.
+- `fecha` va en ISO 8601 con zona (`Z` o desplazamiento). `tipo` tiene como máximo 80 caracteres.
+- En `datos`, `pedidoId`, `productoId`, `cantidad` y `montoCentavos` son números enteros JSON (`7`; no `"7"` ni `7.0`), y `medioPagoId` y `motivo`, texto. `montoCentavos` puede no caber en 32 bits.
+- `motivo` es el texto que verá el cliente: `servicio-pedidos` lo recorta a 255 caracteres y, si falta, pone uno por defecto. No usa `cobroId`.
+- Al publicar: `content_type=application/json`, mensaje persistente y `message_id` igual al `eventId`.
+
 ### Topología
 
-Exchange principal `saga.exchange` (topic, durable).
+Exchange principal `saga.exchange` (topic) y exchange de descartes `saga.dlx` (direct). Los dos son durables, sin auto-delete y no internos, y no llevan argumentos. Todas las colas son durables, no exclusivas y sin auto-delete, de tipo clásico (el predeterminado).
 
 | Cola | Binding | Consumidor |
 |---|---|---|
@@ -146,6 +155,8 @@ Cada servicio declara al arrancar la topología completa, con los mismos argumen
 3. Si el `eventId` ya estaba registrado, ACK sin repetir el efecto.
 4. Fallo transitorio: publicar una copia en `<cola>.retry` con el contador `x-intentos`, esperar la confirmación y hacer ACK del original. Máximo 3 reintentos.
 5. Fallo permanente o reintentos agotados: `nack` sin reencolar, que lo envía a la DLQ.
+
+`x-intentos` es una cabecera entera: no está en la primera entrega (vale 0) y cada copia lleva el valor anterior más uno; con 3 ya no se reintenta. La copia tiene el mismo cuerpo, es persistente y se publica en el exchange por defecto (`""`) con routing key `<cola>.retry`, con confirmación y `mandatory`. Si no se puede publicar, el original vuelve a `<cola>` (`nack` con reencolado) **después de una pausa** de 5 s: sin la copia el contador no avanza y el mensaje giraría sin freno.
 
 Un rechazo de negocio (sin stock, sin saldo) **no** es un fallo: genera su evento de rechazo y se hace ACK.
 
@@ -193,5 +204,5 @@ En P02 no se detiene el contenedor completo porque crear un pedido necesita el p
 
 ## 9. Puntos por confirmar con el equipo
 
-- Se propone **retirar** `PATCH /pedidos/{id}/cancelar`: cancelar un pedido confirmado exigiría un reembolso, que está fuera del alcance.
+- `PATCH /pedidos/{id}/cancelar` **se retiró**: cancelar un pedido confirmado exigiría un reembolso, que está fuera del alcance.
 - El plazo del enunciado es contradictorio (7 días frente a un cronograma de 10).

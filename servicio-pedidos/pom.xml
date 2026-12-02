@@ -12,7 +12,7 @@
 
     <artifactId>servicio-pedidos</artifactId>
     <name>servicio-pedidos</name>
-    <description>Microservicio de pedidos; consulta y descuenta stock en servicio-productos</description>
+    <description>Microservicio de pedidos; orquesta la Saga por mensajería</description>
 
     <dependencies>
         <dependency>

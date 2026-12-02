@@ -29,10 +29,7 @@ public class ClienteProductosConfig {
         return crear(builder, BASE_URL, connectTimeout, readTimeout);
     }
 
-    /**
-     * Arma el cliente con timeouts y propagación de X-Request-Id. Se usa el cliente HTTP de Java
-     * porque HttpURLConnection (el predeterminado de Spring) no soporta el método PATCH.
-     */
+    /** Arma el cliente con timeouts y propagación de X-Request-Id. */
     static ProductosClient crear(RestClient.Builder builder, String baseUrl,
                                  Duration connectTimeout, Duration readTimeout) {
         HttpClient http = HttpClient.newBuilder()

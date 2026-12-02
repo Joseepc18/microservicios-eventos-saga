@@ -8,6 +8,14 @@ spring:
       ddl-auto: validate
   flyway:
     enabled: true
+  rabbitmq:
+    # Cada publicación espera la confirmación del broker y un mensaje sin ruta se devuelve
+    # (mandatory): el outbox solo marca como enviado lo que llegó a una cola.
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    connection-timeout: 5s
+    template:
+      mandatory: true
   cloud:
     loadbalancer:
       cache:
@@ -15,8 +23,8 @@ spring:
         ttl: 5s
       # Reintento en las llamadas a servicio-productos (requiere spring-retry, ver pom.xml).
       # Mientras Eureka no expulsa una instancia caída, el LoadBalancer puede elegirla: un GET que
-      # falla por conexión o timeout se repite una vez en OTRA instancia. Solo GET: un PATCH de
-      # stock repetido podría descontar dos veces (retry-on-all-operations = false).
+      # falla por conexión o timeout se repite una vez en OTRA instancia. Solo GET, las lecturas
+      # sin efectos secundarios (retry-on-all-operations = false).
       retry:
         enabled: true
         retry-on-all-operations: false
@@ -58,10 +66,22 @@ productos:
     connect-timeout: 2s
     read-timeout: 5s
 
-# El identificador de correlación (X-Request-Id) aparece en cada línea de log.
+# Transactional Outbox: cada cuánto se publican los pendientes, cuántos por pasada y cuánto se
+# espera la confirmación del broker.
+saga:
+  outbox:
+    intervalo: 1s
+    lote: 20
+    espera-confirmacion: 5s
+  reintento:
+    # Si no se puede publicar en la cola .retry, cuánto se espera antes de reencolar el original.
+    pausa-sin-publicar: 5s
+
+# El X-Request-Id de las solicitudes HTTP y, al tratar mensajes, el correlationId y el eventId
+# aparecen en cada línea de log.
 logging:
   pattern:
-    level: "%5p [%X{requestId:-}]"
+    level: "%5p [%X{requestId:-}]%X{mensaje:-}"
 
 management:
   endpoints:

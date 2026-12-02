@@ -55,11 +55,11 @@ Al iniciar, Flyway crea la tabla `producto` y carga 5 productos de ejemplo.
 | `PUT /productos/{id}` | Reemplaza los datos de un producto | `200` | `400`, `404` |
 | `DELETE /productos/{id}` | Elimina un producto | `204` | `404` |
 | `PATCH /productos/{id}/stock` | Descuenta stock | `200` (producto actualizado) | `400`, `404`, `409` |
-| `PATCH /productos/{id}/stock/reponer` | Repone stock (al cancelar un pedido) | `200` (producto actualizado) | `400`, `404` |
+| `PATCH /productos/{id}/stock/reponer` | Repone stock | `200` (producto actualizado) | `400`, `404` |
 
 #### `PATCH /productos/{id}/stock`
 
-Operación usada por `servicio-pedidos`. Cuerpo:
+Ningún servicio la llama: `servicio-pedidos` dejó de usarla al pasar a la Saga, y se retirará cuando la reserva llegue por mensajería (issue #5). Cuerpo:
 
 ```json
 { "cantidad": 3 }
@@ -69,7 +69,7 @@ Operación usada por `servicio-pedidos`. Cuerpo:
 
 #### `PATCH /productos/{id}/stock/reponer`
 
-Operación usada por `servicio-pedidos` al cancelar un pedido. Mismo cuerpo que el descuento (`{ "cantidad": 3 }`, entero mayor o igual a 1). Suma la cantidad sobre el valor actual en una sola sentencia atómica (`UPDATE ... SET stock = stock + cantidad`), así que no pisa los descuentos que hagan otras instancias a la vez. Responde `404` si el producto no existe.
+Tampoco la llama ningún servicio, y se retirará junto con el descuento. Mismo cuerpo que el descuento (`{ "cantidad": 3 }`, entero mayor o igual a 1). Suma la cantidad sobre el valor actual en una sola sentencia atómica (`UPDATE ... SET stock = stock + cantidad`), así que no pisa los descuentos que hagan otras instancias a la vez. Responde `404` si el producto no existe.
 
 ### Errores
 
@@ -127,7 +127,9 @@ Como las réplicas se actualizan con un pequeño retraso, un `GET` inmediatament
 
 ## servicio-pedidos
 
-Registro de pedidos. Para crear uno **llama a `servicio-productos` por su nombre lógico de Eureka** (`http://servicio-productos`, resuelto por Spring Cloud LoadBalancer); no hay URLs fijas entre servicios.
+Registro de pedidos y **orquestador de la Saga** ([diseño](diseno-eventos.md)). Para crear un pedido consulta el precio en `servicio-productos` por su nombre lógico de Eureka (`http://servicio-productos`, resuelto por Spring Cloud LoadBalancer); el resto del proceso avanza por mensajes de RabbitMQ.
+
+> **Estado actual:** todavía no existen la reserva de inventario por mensajería en `servicio-productos` (issue #5) ni `servicio-pagos` (issue #7). Por eso **un pedido nuevo queda en `PENDIENTE`**: su comando de reserva espera en la cola `inventario.comandos`. El flujo completo se puede recorrer [publicando a mano los eventos de respuesta](#publicar-a-mano-los-eventos-de-respuesta).
 
 | Desde | Base |
 |---|---|
@@ -144,87 +146,147 @@ Igual que productos, todas las respuestas incluyen `X-Instance-Id` y el cuerpo d
   "productoId": 1,
   "cantidad": 2,
   "total": 1499.80,
-  "estado": "CREADO",
-  "fecha": "2026-11-18T22:30:00.123Z"
+  "medioPagoId": "mp-demo-1",
+  "estado": "RECHAZADO",
+  "motivo": "Saldo insuficiente",
+  "correlationId": "6f1a0d2e-8b0f-4a59-9a55-2f1f6f0c2a11",
+  "fecha": "2026-12-02T22:30:00.123Z",
+  "historial": [
+    { "estadoAnterior": null, "estado": "PENDIENTE", "motivo": null, "fecha": "2026-12-02T22:30:00.130Z" },
+    { "estadoAnterior": "PENDIENTE", "estado": "INVENTARIO_RESERVADO", "motivo": null, "fecha": "2026-12-02T22:30:02.010Z" },
+    { "estadoAnterior": "INVENTARIO_RESERVADO", "estado": "COMPENSANDO", "motivo": "Saldo insuficiente", "fecha": "2026-12-02T22:30:03.200Z" },
+    { "estadoAnterior": "COMPENSANDO", "estado": "RECHAZADO", "motivo": null, "fecha": "2026-12-02T22:30:04.050Z" }
+  ]
 }
 ```
 
-`estado` es `CREADO` o `CANCELADO`. `productoId` es un valor simple: no hay clave foránea ni acceso a las tablas de `servicio-productos`. `total` es `precio × cantidad`, con el precio que devolvió `servicio-productos` al crear el pedido.
+- `historial` solo aparece en `GET /pedidos/{id}`.
+- `total` es `precio × cantidad`, con el precio que devolvió `servicio-productos` al crear el pedido.
+- `motivo` es `null` mientras no haya un rechazo.
+- `correlationId` acompaña a todos los mensajes del pedido y aparece en los logs.
+- `productoId` y `medioPagoId` son valores simples: no hay claves foráneas ni acceso a las tablas de otros servicios.
+
+| Estado | Significado | Siguiente |
+|---|---|---|
+| `PENDIENTE` | Creado; esperando la reserva | `INVENTARIO_RESERVADO` o `RECHAZADO` (sin stock) |
+| `INVENTARIO_RESERVADO` | Reservado; esperando el cobro | `CONFIRMADO` o `COMPENSANDO` |
+| `COMPENSANDO` | Cobro rechazado; esperando la liberación | `RECHAZADO` |
+| `CONFIRMADO` | Éxito | Final |
+| `RECHAZADO` | Fallo, sin efectos pendientes | Final |
+
+Los pedidos anteriores a la Saga los convierte la migración `V2`: `CREADO` pasa a `CONFIRMADO` y `CANCELADO` a `RECHAZADO`. No tienen `medioPagoId` ni `correlationId`.
 
 ### Operaciones
 
 | Método y ruta | Descripción | Éxito | Errores |
 |---|---|---|---|
-| `POST /pedidos` | Crea un pedido | `201` + `Location` | `400`, `404`, `409`, `503` |
-| `GET /pedidos/{id}` | Obtiene un pedido. `?consistencia=fuerte` lo lee del primario (ver Persistencia) | `200` | `404`, `400` |
-| `GET /pedidos` | Lista los pedidos | `200` | |
-| `PATCH /pedidos/{id}/cancelar` | Cancela un pedido `CREADO` y repone su stock | `200` | `404`, `409`, `503` |
+| `POST /pedidos` | Acepta un pedido e inicia la Saga | `202` + `Location` | `400`, `404`, `503` |
+| `GET /pedidos/{id}` | Estado, motivo e historial. `?consistencia=fuerte` lo lee del primario (ver Persistencia) | `200` | `404`, `400` |
+| `GET /pedidos` | Lista los pedidos, sin historial | `200` | |
+
+No hay cancelación de pedidos: cancelar un pedido confirmado exigiría un reembolso, que está fuera del alcance.
 
 #### `POST /pedidos`
 
 ```json
-{ "productoId": 1, "cantidad": 2 }
+{ "productoId": 1, "cantidad": 2, "medioPagoId": "mp-demo-1" }
 ```
 
-`productoId` debe ser positivo y `cantidad` un entero mayor o igual a 1. Pasos:
+`productoId` debe ser positivo, `cantidad` un entero mayor o igual a 1 y `medioPagoId` un texto no vacío de hasta 64 caracteres. El total (`precio × cantidad`) no puede superar `999999999999.99`. **El medio de pago todavía no se valida**: la llamada gRPC a `servicio-pagos` y sus respuestas `422` y `503` son de la issue #4. Pasos:
 
-1. `GET /productos/{id}` en `servicio-productos`: `404` si no existe.
-2. Valida el stock: `409` si es menor que la cantidad pedida.
-3. `PATCH /productos/{id}/stock`: descuenta el stock. Es la verificación definitiva, porque otra solicitud pudo consumirlo en el intervalo (`409` si ocurre).
-4. Guarda el pedido con el total calculado.
+1. `GET /productos/{id}` en `servicio-productos` para obtener el precio: `404` si el producto no existe.
+2. En **una sola transacción**: guarda el pedido `PENDIENTE`, la primera línea del historial y el comando `inventario.comando.reservar` en el outbox.
+3. Responde `202` con el pedido y `Location: /pedidos/{id}`.
+
+El stock **no** se valida aquí: lo decide `servicio-productos` al reservar, y un rechazo deja el pedido `RECHAZADO` con su motivo. RabbitMQ no interviene en la solicitud: con el broker caído, `POST /pedidos` responde igual y el comando queda pendiente en el outbox.
 
 | Código | Cuándo |
 |---|---|
-| `400` | Validación fallida o JSON malformado |
-| `404` | El producto no existe (o, en las demás rutas, el pedido) |
-| `409` | Stock insuficiente (o intentar cancelar un pedido que no está `CREADO`) |
-| `503` | `servicio-productos` no tiene instancias, no responde o supera el timeout. Mensaje: `El servicio de productos no está disponible: <causa>` |
+| `400` | Validación fallida, JSON malformado o total fuera de rango |
+| `404` | El producto no existe (o, en `GET /pedidos/{id}`, el pedido) |
+| `503` | `servicio-productos` no tiene instancias, no responde o supera el timeout. Mensaje: `El servicio de productos no está disponible: <causa>`. No se crea el pedido |
 
-#### `PATCH /pedidos/{id}/cancelar`
+### Mensajería
 
-Cambia el estado a `CANCELADO` y **repone el stock** del producto en `servicio-productos` (`PATCH /productos/{id}/stock/reponer`). Pasos:
+El formato, la topología y las reglas de reintento están en el [diseño](diseno-eventos.md#4-mensajería). `servicio-pedidos` declara al arrancar la topología completa.
 
-1. Lee el pedido en el primario (lectura crítica: puede haberse creado hace un instante). `404` si no existe.
-2. Lo pasa de `CREADO` a `CANCELADO` con una sentencia condicional (`UPDATE ... WHERE estado = 'CREADO'`). Si ya estaba cancelado, o si otra solicitud lo canceló al mismo tiempo, responde `409`: así el stock se repone **una sola vez** aunque lleguen dos cancelaciones a la vez.
-3. Repone el stock. Si `servicio-productos` no responde, el pedido **vuelve a `CREADO`** y se responde `503`, para que el cliente reintente la cancelación. Si el producto ya no existe, el pedido queda cancelado igualmente (no hay stock que reponer) y se registra un aviso.
+| Evento recibido en `pedidos.eventos` | Estado esperado | Estado nuevo | Comando que se emite |
+|---|---|---|---|
+| `inventario.evento.reservado` | `PENDIENTE` | `INVENTARIO_RESERVADO` | `pago.comando.procesar` |
+| `inventario.evento.rechazado` | `PENDIENTE` | `RECHAZADO` | |
+| `pago.evento.aprobado` | `INVENTARIO_RESERVADO` | `CONFIRMADO` | |
+| `pago.evento.rechazado` | `INVENTARIO_RESERVADO` | `COMPENSANDO` | `inventario.comando.liberar` |
+| `inventario.evento.liberado` | `COMPENSANDO` | `RECHAZADO` | |
 
-El `PATCH` de reposición no se reintenta, por la misma razón que el descuento.
+- **Idempotencia:** cada `eventId` se registra en la misma transacción que aplica su efecto. Un evento repetido recibe ACK y no cambia nada.
+- **Evento fuera de lugar** (el pedido no está en el estado esperado): se ignora con un aviso en el log y se confirma.
+- **Fallo transitorio** (por ejemplo, la base no responde): hasta 3 reintentos por `pedidos.eventos.retry`, con la cabecera `x-intentos`, cada 5 s.
+- **Mensaje mal formado, tipo desconocido, pedido inexistente o reintentos agotados:** va a `pedidos.eventos.dlq`.
+- **Outbox:** cada segundo se publican los pendientes y se marcan como enviados solo cuando el broker los confirma.
 
-### Timeouts y reintentos
-
-Las llamadas a `servicio-productos` tienen timeout de conexión de 2 s y de lectura de 5 s (`productos.client.*` en `application.yml`).
-
-- **`GET /productos/{id}`:** si falla por conexión o timeout, el LoadBalancer lo repite **una vez en otra instancia** (`spring.cloud.loadbalancer.retry.*`, con `spring-retry`). Así, mientras Eureka no expulsa una instancia caída (ver [arquitectura](arquitectura.md)), la consulta previa de un pedido pasa a la instancia viva en lugar de responder `503`; solo tarda unos 2 s más (el timeout de conexión). Repetir una consulta no tiene efectos secundarios.
-- **`PATCH /productos/{id}/stock`:** **no se reintenta** (`retry-on-all-operations: false`): si el primer intento llegó a descontar y se perdió la respuesta, repetirlo descontaría dos veces. Si cae en la instancia caída, `servicio-pedidos` responde `503` sin crear el pedido y el cliente debe reintentarlo.
-- **Sin instancias disponibles** (las dos detenidas): el `GET` prueba las dos y responde `503`.
-
-### Trazabilidad con `X-Request-Id`
-
-Cada solicitud tiene un identificador de correlación. Si el cliente envía `X-Request-Id` (solo letras, números, `.`, `_` y `-`, hasta 64 caracteres) se conserva; si no, se genera un UUID. Se devuelve en la respuesta, aparece entre corchetes en cada línea de log (`INFO [3f2a...] ...`) y `servicio-pedidos` lo reenvía a `servicio-productos`, que lo registra igual. Así una solicitud (por ejemplo de P04) se sigue en ambos logs:
+Pendientes del outbox y mensajes ya procesados:
 
 ```bash
-curl -i -X POST http://127.0.0.1:8080/api/pedidos -H "X-Request-Id: prueba-p04-1"   -H "Content-Type: application/json" -d '{"productoId":1,"cantidad":2}'
-docker compose logs servicio-pedidos servicio-productos-1 servicio-productos-2 | grep prueba-p04-1
+docker compose exec primary sh -c 'psql -U "$POSTGRES_USER" -d pedidos_db -c "SELECT id, tipo, correlation_id, creado_en, enviado_en FROM outbox ORDER BY id;"'
+docker compose exec primary sh -c 'psql -U "$POSTGRES_USER" -d pedidos_db -c "SELECT event_id, tipo, procesado_en FROM mensaje_procesado ORDER BY procesado_en;"'
 ```
 
-### Limitación: sin transacciones distribuidas
+#### Publicar a mano los eventos de respuesta
 
-No hay transacciones distribuidas ni Sagas. El stock se descuenta en `servicio-productos` **antes** de guardar el pedido en `pedidos_db`; son dos bases distintas y no se pueden confirmar juntas. Comportamiento esperado:
+En la interfaz de administración (http://127.0.0.1:15672): **Exchanges → `saga.exchange` → Publish message**, con la routing key igual al tipo y un cuerpo como este (`pedidoId` es el id del pedido; use un `eventId` nuevo en cada evento y repítalo solo para probar duplicados):
 
-- **Falla antes del descuento** (producto inexistente, stock insuficiente, servicio caído): no se modifica nada. Es el caso normal.
-- **Falla el guardado después de descontar:** el stock queda descontado y no existe el pedido. El servicio registra un `ERROR` con el `productoId`, la cantidad y el `X-Request-Id`, y responde `500`. La corrección es manual (con `PATCH /productos/{id}/stock/reponer`, que suma sin pisar otros cambios).
-- **Timeout en el descuento:** el resultado es incierto, porque `servicio-productos` pudo descontar aunque la respuesta no llegara. Se responde `503` y no se crea el pedido; el stock podría haber quedado descontado.
-- **Timeout al reponer en una cancelación:** el resultado también es incierto: `servicio-productos` pudo reponer aunque la respuesta no llegara. El pedido vuelve a `CREADO` y se responde `503`; si el cliente reintenta la cancelación, el stock podría reponerse dos veces.
+```json
+{
+  "eventId": "11111111-1111-1111-1111-111111111111",
+  "tipo": "inventario.evento.reservado",
+  "fecha": "2026-12-02T15:00:00Z",
+  "correlationId": "6f1a0d2e-8b0f-4a59-9a55-2f1f6f0c2a11",
+  "datos": { "pedidoId": 1 }
+}
+```
+
+- Éxito: `inventario.evento.reservado` y después `pago.evento.aprobado`.
+- Compensación: `inventario.evento.reservado`, `pago.evento.rechazado` (con `"motivo"` en `datos`) y `inventario.evento.liberado`.
+- Sin stock: `inventario.evento.rechazado` (con `"motivo"`).
+
+### Timeouts y reintentos HTTP
+
+La llamada a `servicio-productos` tiene timeout de conexión de 2 s y de lectura de 5 s (`productos.client.*` en `application.yml`).
+
+- Si `GET /productos/{id}` falla por conexión o timeout, el LoadBalancer lo repite **una vez en otra instancia** (`spring.cloud.loadbalancer.retry.*`, con `spring-retry`). Así, mientras Eureka no expulsa una instancia caída (ver [arquitectura](arquitectura.md)), la consulta pasa a la instancia viva en lugar de responder `503`; solo tarda unos 2 s más. Repetir una consulta no tiene efectos secundarios.
+- **Sin instancias disponibles** (las dos detenidas): el `GET` prueba las dos y responde `503`.
+
+### Trazabilidad
+
+Cada solicitud tiene un identificador. Si el cliente envía `X-Request-Id` (solo letras, números, `.`, `_` y `-`, hasta 64 caracteres) se conserva; si no, se genera un UUID. Se devuelve en la respuesta, aparece entre corchetes en cada línea de log y `servicio-pedidos` lo reenvía a `servicio-productos`.
+
+Los mensajes usan además el `correlationId` del pedido y el `eventId` de cada mensaje, que aparecen en los logs al crear el pedido, publicar y consumir:
+
+```
+ INFO [3f2a...] [correlationId=6f1a...] ... SagaPedidos : Pedido 1 creado: productoId=1 cantidad=2 total=1499.80
+ INFO [] [correlationId=6f1a... eventId=9b7c...] ... DespachadorOutbox : Outbox: publicado tipo=inventario.comando.reservar
+```
+
+```bash
+docker compose logs servicio-pedidos | grep "correlationId=6f1a0d2e"
+```
+
+### Limitaciones de la Saga
+
+- No tiene timeout: si un participante no responde, el pedido queda en un estado intermedio.
+- La entrega es "al menos una vez": la protección contra duplicados la ponen los consumidores.
+- No se garantiza el orden de los mensajes entre reintentos.
+- El precio se toma al crear el pedido.
 
 ### Persistencia
 
-`servicio-pedidos` usa su propia base, `pedidos_db`, con el rol `pedidos_app`, a través del módulo [`persistence-routing`](../persistence-routing/README.md): las escrituras (`@Transactional`) van al primario y las lecturas ordinarias (`@Transactional(readOnly = true)`: `GET /pedidos` y `GET /pedidos/{id}`) se reparten por turnos entre `replica1` y `replica2`. La conexión se configura con `PERSISTENCE_ROUTING_*` en `docker-compose.yml`. Cada decisión queda en el log (`docker compose logs servicio-pedidos | grep "DB route"`).
+`servicio-pedidos` usa su propia base, `pedidos_db`, con el rol `pedidos_app`, a través del módulo [`persistence-routing`](../persistence-routing/README.md): las escrituras (`@Transactional`) van al primario y las lecturas ordinarias (`@Transactional(readOnly = true)`: `GET /pedidos` y `GET /pedidos/{id}`) se reparten por turnos entre `replica1` y `replica2`. El consumidor y el despachador del outbox trabajan siempre en transacciones de escritura, así que usan el primario. La conexión se configura con `PERSISTENCE_ROUTING_*` en `docker-compose.yml`. Cada decisión queda en el log (`docker compose logs servicio-pedidos | grep "DB route"`); el despachador deja una línea cada segundo.
 
 **Lectura ordinaria y lectura crítica de un pedido.** `GET /pedidos/{id}` tiene dos modos, que elige el cliente con el parámetro `consistencia`:
 
 | Solicitud | Tipo | Nodo | Cuándo usarla |
 |---|---|---|---|
-| `GET /pedidos/{id}` (o `?consistencia=eventual`) | Ordinaria | Una réplica, por turnos | Consultas normales. Acepta consistencia eventual: un pedido creado o cancelado hace un instante podría no verse todavía (`404` o estado anterior) |
-| `GET /pedidos/{id}?consistencia=fuerte` | Crítica (`@ReadFromPrimary`) | El primario | Leer lo que el mismo cliente acaba de escribir, por ejemplo justo después de `POST /pedidos` |
+| `GET /pedidos/{id}` (o `?consistencia=eventual`) | Ordinaria | Una réplica, por turnos | Consultas normales. Acepta consistencia eventual: un pedido creado hace un instante podría no verse todavía (`404` o estado anterior) |
+| `GET /pedidos/{id}?consistencia=fuerte` | Crítica (`@ReadFromPrimary`) | El primario | Leer lo que acaba de cambiar, por ejemplo justo después de `POST /pedidos` |
 
 Cualquier otro valor de `consistencia` responde `400`. La replicación es asíncrona y las réplicas se actualizan con un pequeño retraso (acotado por `max-lag`, 10 s), así que la lectura crítica es la que garantiza ver la escritura anterior. El log distingue las dos: `DB route=REPLICA node=replica1 tx=read-only` y `DB route=PRIMARY node=primary tx=read-only read=critical`.

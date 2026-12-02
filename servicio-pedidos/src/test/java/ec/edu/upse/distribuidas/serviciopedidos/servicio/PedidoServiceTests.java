@@ -2,32 +2,22 @@ package ec.edu.upse.distribuidas.serviciopedidos.servicio;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.times;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import ec.edu.upse.distribuidas.serviciopedidos.cliente.ProductoDto;
 import ec.edu.upse.distribuidas.serviciopedidos.cliente.ProductosClient;
 import ec.edu.upse.distribuidas.serviciopedidos.dominio.EstadoPedido;
 import ec.edu.upse.distribuidas.serviciopedidos.dominio.Pedido;
-import ec.edu.upse.distribuidas.serviciopedidos.excepcion.PedidoNoCancelableException;
 import ec.edu.upse.distribuidas.serviciopedidos.excepcion.PedidoNoEncontradoException;
 import ec.edu.upse.distribuidas.serviciopedidos.excepcion.ProductoNoEncontradoException;
 import ec.edu.upse.distribuidas.serviciopedidos.excepcion.ServicioProductosNoDisponibleException;
-import ec.edu.upse.distribuidas.serviciopedidos.excepcion.StockInsuficienteException;
+import ec.edu.upse.distribuidas.serviciopedidos.excepcion.TotalFueraDeRangoException;
+import ec.edu.upse.distribuidas.serviciopedidos.mensajeria.CodificadorSobre;
 import ec.edu.upse.distribuidas.serviciopedidos.repositorio.PedidoRepository;
+import ec.edu.upse.distribuidas.serviciopedidos.repositorio.TransicionPedidoRepository;
 import java.math.BigDecimal;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -36,8 +26,9 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
-/** Migraciones de Flyway reales sobre H2 y servicio-productos simulado. */
+/** Migraciones de Flyway reales sobre H2 y servicio-productos simulado. Sin RabbitMQ. */
 @SpringBootTest
 @ExtendWith(OutputCaptureExtension.class)
 class PedidoServiceTests {
@@ -48,46 +39,58 @@ class PedidoServiceTests {
     @Autowired
     private PedidoRepository repositorio;
 
+    @Autowired
+    private TransicionPedidoRepository historial;
+
     @MockitoBean
     private ProductosClient productos;
 
+    @MockitoSpyBean
+    private CodificadorSobre codificador;
+
     @BeforeEach
     void limpiar() {
+        historial.deleteAll();
         repositorio.deleteAll();
-    }
-
-    private static ProductoDto producto(int stock) {
-        return new ProductoDto(1L, "Mouse", new BigDecimal("12.50"), stock);
+        when(productos.obtener(1L)).thenReturn(new ProductoDto(1L, "Mouse", new BigDecimal("12.50")));
     }
 
     @Test
-    void crearCalculaElTotalDescuentaStockYGuarda() {
-        when(productos.obtener(1L)).thenReturn(producto(10));
-
-        Pedido pedido = servicio.crear(1L, 4);
+    void crearCalculaElTotalYGuardaElPedidoPendiente() {
+        Pedido pedido = servicio.crear(1L, 4, "mp-1");
 
         assertThat(pedido.getTotal()).isEqualByComparingTo("50.00");
-        assertThat(pedido.getEstado()).isEqualTo(EstadoPedido.CREADO);
+        assertThat(pedido.getEstado()).isEqualTo(EstadoPedido.PENDIENTE);
+        assertThat(pedido.getMedioPagoId()).isEqualTo("mp-1");
+        assertThat(pedido.getCorrelationId()).isNotNull();
         assertThat(repositorio.count()).isEqualTo(1);
-        verify(productos).descontarStock(1L, 4);
     }
 
     @Test
-    void stockInsuficienteEnLaConsultaNoDescuentaNiGuarda() {
-        when(productos.obtener(1L)).thenReturn(producto(2));
+    void siNoSePuedeGuardarElComandoTampocoSeGuardaElPedido() {
+        // Falla al preparar el comando, ya con el pedido insertado en la transacción.
+        doThrow(new IllegalStateException("sin comando")).when(codificador).nuevo(any(), any(), any());
 
-        assertThatThrownBy(() -> servicio.crear(1L, 3)).isInstanceOf(StockInsuficienteException.class);
+        assertThatThrownBy(() -> servicio.crear(1L, 1, "mp-1")).isInstanceOf(IllegalStateException.class);
 
-        verify(productos, never()).descontarStock(anyLong(), anyInt());
         assertThat(repositorio.count()).isZero();
+        assertThat(historial.count()).isZero();
     }
 
     @Test
-    void conflictoAlDescontarNoGuardaElPedido() {
-        when(productos.obtener(1L)).thenReturn(producto(5));
-        doThrow(new StockInsuficienteException(1L, 5)).when(productos).descontarStock(1L, 5);
+    void elTotalMasAltoQueCabeSeAcepta() {
+        when(productos.obtener(2L)).thenReturn(new ProductoDto(2L, "Caro", new BigDecimal("9999999999.99")));
 
-        assertThatThrownBy(() -> servicio.crear(1L, 5)).isInstanceOf(StockInsuficienteException.class);
+        Pedido pedido = servicio.crear(2L, 100, "mp-1");
+
+        assertThat(pedido.getTotal()).isEqualByComparingTo("999999999999.00");
+    }
+
+    @Test
+    void unTotalQueNoCabeSeRechazaSinGuardarNada() {
+        when(productos.obtener(2L)).thenReturn(new ProductoDto(2L, "Caro", new BigDecimal("9999999999.99")));
+
+        assertThatThrownBy(() -> servicio.crear(2L, 101, "mp-1")).isInstanceOf(TotalFueraDeRangoException.class);
 
         assertThat(repositorio.count()).isZero();
     }
@@ -96,7 +99,7 @@ class PedidoServiceTests {
     void productoInexistenteNoGuardaNada() {
         when(productos.obtener(9L)).thenThrow(new ProductoNoEncontradoException(9L));
 
-        assertThatThrownBy(() -> servicio.crear(9L, 1)).isInstanceOf(ProductoNoEncontradoException.class);
+        assertThatThrownBy(() -> servicio.crear(9L, 1, "mp-1")).isInstanceOf(ProductoNoEncontradoException.class);
 
         assertThat(repositorio.count()).isZero();
     }
@@ -105,24 +108,26 @@ class PedidoServiceTests {
     void servicioDeProductosCaidoNoGuardaNada() {
         when(productos.obtener(1L)).thenThrow(new ServicioProductosNoDisponibleException("timeout", null));
 
-        assertThatThrownBy(() -> servicio.crear(1L, 1)).isInstanceOf(ServicioProductosNoDisponibleException.class);
+        assertThatThrownBy(() -> servicio.crear(1L, 1, "mp-1"))
+                .isInstanceOf(ServicioProductosNoDisponibleException.class);
 
         assertThat(repositorio.count()).isZero();
     }
 
     @Test
-    void obtenerYListar() {
-        when(productos.obtener(1L)).thenReturn(producto(10));
-        Pedido creado = servicio.crear(1L, 1);
+    void obtenerDevuelveElHistorialYListarTodosLosPedidos() {
+        Pedido creado = servicio.crear(1L, 1, "mp-1");
 
-        assertThat(servicio.obtener(creado.getId()).getProductoId()).isEqualTo(1L);
+        DetallePedido detalle = servicio.obtener(creado.getId());
+
+        assertThat(detalle.pedido().getProductoId()).isEqualTo(1L);
+        assertThat(detalle.historial()).extracting(t -> t.getEstado()).containsExactly(EstadoPedido.PENDIENTE);
         assertThat(servicio.listar()).hasSize(1);
     }
 
     @Test
     void laLecturaDesdeElPrimarioEsCriticaYLaOrdinariaNo(CapturedOutput salida) {
-        when(productos.obtener(1L)).thenReturn(producto(10));
-        Pedido creado = servicio.crear(1L, 1);
+        Pedido creado = servicio.crear(1L, 1, "mp-1");
 
         int antes = salida.getOut().length();
         servicio.obtener(creado.getId());
@@ -139,87 +144,5 @@ class PedidoServiceTests {
     @Test
     void obtenerInexistenteLanzaNoEncontrado() {
         assertThatThrownBy(() -> servicio.obtener(-1L)).isInstanceOf(PedidoNoEncontradoException.class);
-    }
-
-    @Test
-    void cancelarCambiaElEstadoYReponeElStock() {
-        when(productos.obtener(1L)).thenReturn(producto(10));
-        Pedido creado = servicio.crear(1L, 3);
-
-        Pedido cancelado = servicio.cancelar(creado.getId());
-
-        assertThat(cancelado.getEstado()).isEqualTo(EstadoPedido.CANCELADO);
-        assertThat(servicio.obtener(creado.getId()).getEstado()).isEqualTo(EstadoPedido.CANCELADO);
-        verify(productos).reponerStock(1L, 3);
-    }
-
-    @Test
-    void cancelarDosVecesLanzaConflictoYReponeElStockUnaSolaVez() {
-        when(productos.obtener(1L)).thenReturn(producto(10));
-        Pedido creado = servicio.crear(1L, 1);
-        servicio.cancelar(creado.getId());
-
-        assertThatThrownBy(() -> servicio.cancelar(creado.getId())).isInstanceOf(PedidoNoCancelableException.class);
-        verify(productos, times(1)).reponerStock(1L, 1);
-    }
-
-    @Test
-    void siNoSePuedeReponerElStockElPedidoSigueCreado() {
-        when(productos.obtener(1L)).thenReturn(producto(10));
-        Pedido creado = servicio.crear(1L, 2);
-        doThrow(new ServicioProductosNoDisponibleException("timeout", null)).when(productos).reponerStock(1L, 2);
-
-        assertThatThrownBy(() -> servicio.cancelar(creado.getId()))
-                .isInstanceOf(ServicioProductosNoDisponibleException.class);
-
-        // Vuelve a CREADO para que el cliente pueda reintentar la cancelación.
-        assertThat(servicio.obtener(creado.getId()).getEstado()).isEqualTo(EstadoPedido.CREADO);
-    }
-
-    @Test
-    void siElProductoYaNoExisteElPedidoSeCancelaIgualmente() {
-        when(productos.obtener(1L)).thenReturn(producto(10));
-        Pedido creado = servicio.crear(1L, 2);
-        doThrow(new ProductoNoEncontradoException(1L)).when(productos).reponerStock(1L, 2);
-
-        assertThat(servicio.cancelar(creado.getId()).getEstado()).isEqualTo(EstadoPedido.CANCELADO);
-        assertThat(servicio.obtener(creado.getId()).getEstado()).isEqualTo(EstadoPedido.CANCELADO);
-    }
-
-    @Test
-    void solicitudesSimultaneasDeCancelacionReponenElStockUnaSolaVez() throws Exception {
-        when(productos.obtener(1L)).thenReturn(producto(10));
-        Pedido creado = servicio.crear(1L, 1);
-        int hilos = 8;
-        ExecutorService ejecutor = Executors.newFixedThreadPool(hilos);
-        CountDownLatch salida = new CountDownLatch(1);
-        List<Future<Boolean>> resultados = new ArrayList<>();
-        for (int i = 0; i < hilos; i++) {
-            resultados.add(ejecutor.submit(() -> {
-                salida.await();
-                try {
-                    servicio.cancelar(creado.getId());
-                    return true;
-                } catch (PedidoNoCancelableException e) {
-                    return false;
-                }
-            }));
-        }
-        salida.countDown();
-        int correctas = 0;
-        for (Future<Boolean> resultado : resultados) {
-            if (resultado.get(10, TimeUnit.SECONDS)) {
-                correctas++;
-            }
-        }
-        ejecutor.shutdown();
-
-        assertThat(correctas).isEqualTo(1);
-        verify(productos, times(1)).reponerStock(1L, 1);
-    }
-
-    @Test
-    void cancelarInexistenteLanzaNoEncontrado() {
-        assertThatThrownBy(() -> servicio.cancelar(-1L)).isInstanceOf(PedidoNoEncontradoException.class);
     }
 }
