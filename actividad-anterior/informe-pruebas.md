@@ -82,7 +82,7 @@ Todos los escenarios se ejecutaron sobre el sistema real en Docker Compose. P04 
   ```bash
   actividad-anterior/scripts/p03-fallo-instancia.sh                          # terminación abrupta (kill), 90 s de carga
   MODO=stop DURACION=60 FALLO_EN=15 VENTANA_DURANTE=30 actividad-anterior/scripts/p03-fallo-instancia.sh   # parada ordenada
-  SALIDA=actividad-anterior/evidencias/P03/corrida SERVICIO=servicio-productos-1 INSTANCIA=productos-1 actividad-anterior/scripts/p03-fallo-instancia.sh
+  SALIDA=target/actividad-anterior/P03/corrida SERVICIO=servicio-productos-1 INSTANCIA=productos-1 actividad-anterior/scripts/p03-fallo-instancia.sh
   ```
 
   Variables: `MODO` (`kill`/`stop`), `DURACION`, `FALLO_EN`, `INTERVALO_MS`, `VENTANA_DURANTE`, `SERVICIO`, `INSTANCIA`, `URL_BASE`, `EUREKA_URL`, `SALIDA` (carpeta con el detalle por solicitud). Requiere `bash`, `curl`, `awk`, `date` de GNU y `docker compose`; deja la instancia otra vez levantada. Se ejecutó **tres veces con `kill`** (para ver la variación entre corridas) y **una con `stop`**, que es la parada ordenada y se comporta distinto.

@@ -33,11 +33,11 @@ MODO=stop actividad-anterior/scripts/p03-fallo-instancia.sh   # lo mismo con par
 actividad-anterior/scripts/p04-comunicacion.sh    # pedido por el Gateway → servicio-productos; errores 404, 409 y 503
 ```
 
-Crea pedidos, sigue cada solicitud por su `X-Request-Id` en los logs de ambos servicios y detiene las dos instancias de `servicio-productos` para provocar el `503` (las vuelve a iniciar al terminar, incluso si el script falla). Guarda la salida y las trazas en `actividad-anterior/evidencias/P04/`. Usa las mismas variables que los scripts de persistencia, más `EUREKA` para la URL de Eureka.
+Crea pedidos, sigue cada solicitud por su `X-Request-Id` en los logs de ambos servicios y detiene las dos instancias de `servicio-productos` para provocar el `503` (las vuelve a iniciar al terminar, incluso si el script falla). Guarda la salida y las trazas en `target/actividad-anterior/P04/`. Usa las mismas variables que los scripts de persistencia, más `EUREKA` para la URL de Eureka.
 
 ### P05 a P08: persistencia
 
-Cada uno provoca su escenario, imprime el resultado (`PXX OK` o `PXX FALLA`) y guarda su salida y el log de enrutamiento de `servicio-pedidos` en `actividad-anterior/evidencias/PXX/`. Ejecutarlos en este orden:
+Cada uno provoca su escenario, imprime el resultado (`PXX OK` o `PXX FALLA`) y guarda su salida y el log de enrutamiento de `servicio-pedidos` en `target/actividad-anterior/PXX/`. Ejecutarlos en este orden:
 
 ```bash
 actividad-anterior/scripts/p05-enrutamiento.sh    # escrituras al primario, lecturas alternadas entre réplicas
@@ -46,4 +46,4 @@ actividad-anterior/scripts/p07-consistencia.sh    # crear y consultar al instant
 actividad-anterior/scripts/p08-recuperacion.sh    # reinicia replica1: se pone al día y vuelve a la rotación
 ```
 
-Usan `curl`, `docker compose` y el `.env` de la raíz. Si las variables están en otro archivo, se indica con `ENV_FILE=/ruta/al/archivo`. Si el Gateway no está en el puerto 8080, se indica con `GATEWAY_PORT`. P07 pausa unos segundos el replay de WAL de las réplicas para mostrar el retraso y lo reanuda siempre al terminar. Los scripts sobrescriben las evidencias de su carpeta.
+Usan `curl`, `docker compose` y el `.env` de la raíz. Si las variables están en otro archivo, se indica con `ENV_FILE=/ruta/al/archivo`. Si el Gateway no está en el puerto 8080, se indica con `GATEWAY_PORT`. P07 pausa unos segundos el replay de WAL de las réplicas para mostrar el retraso y lo reanuda siempre al terminar. Los scripts de P04 a P08 no tocan las evidencias originales de [evidencias/](evidencias/): escriben en `target/actividad-anterior/`, que no se versiona y que `./mvnw clean` borra. Para usar otra carpeta, definir `EVIDENCIAS_DIR` (relativa a la raíz).

@@ -3,7 +3,8 @@
 # Crea pedidos por el Gateway: servicio-pedidos llama a servicio-productos (descubierto por Eureka)
 # para consultar el producto y descontar stock. Comprueba el caso correcto y los tres casos de error
 # (producto inexistente, stock insuficiente, servicio-productos detenido) y sigue cada solicitud por su
-# X-Request-Id en los logs de ambos servicios. Evidencia en actividad-anterior/evidencias/P04.
+# X-Request-Id en los logs de ambos servicios. Salida en target/actividad-anterior/P04
+# (cambiar con EVIDENCIAS_DIR).
 #
 # Detiene las dos instancias de servicio-productos para el caso 503 y las vuelve a iniciar al terminar
 # (también si el script falla a mitad).
@@ -12,7 +13,7 @@
 # Uso: actividad-anterior/scripts/p04-comunicacion.sh
 
 . "$(dirname "$0")/../../scripts/lib/comun.sh"
-EVIDENCIAS_DIR=actividad-anterior/evidencias
+EVIDENCIAS_DIR="${EVIDENCIAS_DIR:-target/actividad-anterior}"
 EUREKA="${EUREKA:-http://127.0.0.1:${EUREKA_PORT:-8761}}"
 iniciar_evidencia P04 "Comunicación entre servicios"
 
