@@ -55,7 +55,7 @@ Al iniciar, Flyway crea la tabla `producto` y carga 5 productos de ejemplo.
 | `PUT /productos/{id}` | Reemplaza los datos de un producto | `200` | `400`, `404` |
 | `DELETE /productos/{id}` | Elimina un producto | `204` | `404` |
 | `PATCH /productos/{id}/stock` | Descuenta stock | `200` (producto actualizado) | `400`, `404`, `409` |
-| `PATCH /productos/{id}/stock/reponer` | Repone stock (al cancelar un pedido) | `200` (producto actualizado) | `400`, `404` |
+| `PATCH /productos/{id}/stock/reponer` | Repone stock | `200` (producto actualizado) | `400`, `404` |
 
 #### `PATCH /productos/{id}/stock`
 
@@ -69,7 +69,7 @@ Operación usada por `servicio-pedidos`. Cuerpo:
 
 #### `PATCH /productos/{id}/stock/reponer`
 
-Operación usada por `servicio-pedidos` al cancelar un pedido. Mismo cuerpo que el descuento (`{ "cantidad": 3 }`, entero mayor o igual a 1). Suma la cantidad sobre el valor actual en una sola sentencia atómica (`UPDATE ... SET stock = stock + cantidad`), así que no pisa los descuentos que hagan otras instancias a la vez. Responde `404` si el producto no existe.
+Ningún servicio la llama desde que se retiró la cancelación de pedidos. Mismo cuerpo que el descuento (`{ "cantidad": 3 }`, entero mayor o igual a 1). Suma la cantidad sobre el valor actual en una sola sentencia atómica (`UPDATE ... SET stock = stock + cantidad`), así que no pisa los descuentos que hagan otras instancias a la vez. Responde `404` si el producto no existe.
 
 ### Errores
 
@@ -149,7 +149,7 @@ Igual que productos, todas las respuestas incluyen `X-Instance-Id` y el cuerpo d
 }
 ```
 
-`estado` es `CREADO` o `CANCELADO`. `productoId` es un valor simple: no hay clave foránea ni acceso a las tablas de `servicio-productos`. `total` es `precio × cantidad`, con el precio que devolvió `servicio-productos` al crear el pedido.
+`estado` es siempre `CREADO`. `productoId` es un valor simple: no hay clave foránea ni acceso a las tablas de `servicio-productos`. `total` es `precio × cantidad`, con el precio que devolvió `servicio-productos` al crear el pedido.
 
 ### Operaciones
 
@@ -158,7 +158,6 @@ Igual que productos, todas las respuestas incluyen `X-Instance-Id` y el cuerpo d
 | `POST /pedidos` | Crea un pedido | `201` + `Location` | `400`, `404`, `409`, `503` |
 | `GET /pedidos/{id}` | Obtiene un pedido. `?consistencia=fuerte` lo lee del primario (ver Persistencia) | `200` | `404`, `400` |
 | `GET /pedidos` | Lista los pedidos | `200` | |
-| `PATCH /pedidos/{id}/cancelar` | Cancela un pedido `CREADO` y repone su stock | `200` | `404`, `409`, `503` |
 
 #### `POST /pedidos`
 
@@ -177,18 +176,8 @@ Igual que productos, todas las respuestas incluyen `X-Instance-Id` y el cuerpo d
 |---|---|
 | `400` | Validación fallida o JSON malformado |
 | `404` | El producto no existe (o, en las demás rutas, el pedido) |
-| `409` | Stock insuficiente (o intentar cancelar un pedido que no está `CREADO`) |
+| `409` | Stock insuficiente |
 | `503` | `servicio-productos` no tiene instancias, no responde o supera el timeout. Mensaje: `El servicio de productos no está disponible: <causa>` |
-
-#### `PATCH /pedidos/{id}/cancelar`
-
-Cambia el estado a `CANCELADO` y **repone el stock** del producto en `servicio-productos` (`PATCH /productos/{id}/stock/reponer`). Pasos:
-
-1. Lee el pedido en el primario (lectura crítica: puede haberse creado hace un instante). `404` si no existe.
-2. Lo pasa de `CREADO` a `CANCELADO` con una sentencia condicional (`UPDATE ... WHERE estado = 'CREADO'`). Si ya estaba cancelado, o si otra solicitud lo canceló al mismo tiempo, responde `409`: así el stock se repone **una sola vez** aunque lleguen dos cancelaciones a la vez.
-3. Repone el stock. Si `servicio-productos` no responde, el pedido **vuelve a `CREADO`** y se responde `503`, para que el cliente reintente la cancelación. Si el producto ya no existe, el pedido queda cancelado igualmente (no hay stock que reponer) y se registra un aviso.
-
-El `PATCH` de reposición no se reintenta, por la misma razón que el descuento.
 
 ### Timeouts y reintentos
 
@@ -214,7 +203,6 @@ No hay transacciones distribuidas ni Sagas. El stock se descuenta en `servicio-p
 - **Falla antes del descuento** (producto inexistente, stock insuficiente, servicio caído): no se modifica nada. Es el caso normal.
 - **Falla el guardado después de descontar:** el stock queda descontado y no existe el pedido. El servicio registra un `ERROR` con el `productoId`, la cantidad y el `X-Request-Id`, y responde `500`. La corrección es manual (con `PATCH /productos/{id}/stock/reponer`, que suma sin pisar otros cambios).
 - **Timeout en el descuento:** el resultado es incierto, porque `servicio-productos` pudo descontar aunque la respuesta no llegara. Se responde `503` y no se crea el pedido; el stock podría haber quedado descontado.
-- **Timeout al reponer en una cancelación:** el resultado también es incierto: `servicio-productos` pudo reponer aunque la respuesta no llegara. El pedido vuelve a `CREADO` y se responde `503`; si el cliente reintenta la cancelación, el stock podría reponerse dos veces.
 
 ### Persistencia
 
@@ -224,7 +212,7 @@ No hay transacciones distribuidas ni Sagas. El stock se descuenta en `servicio-p
 
 | Solicitud | Tipo | Nodo | Cuándo usarla |
 |---|---|---|---|
-| `GET /pedidos/{id}` (o `?consistencia=eventual`) | Ordinaria | Una réplica, por turnos | Consultas normales. Acepta consistencia eventual: un pedido creado o cancelado hace un instante podría no verse todavía (`404` o estado anterior) |
+| `GET /pedidos/{id}` (o `?consistencia=eventual`) | Ordinaria | Una réplica, por turnos | Consultas normales. Acepta consistencia eventual: un pedido creado hace un instante podría no verse todavía (`404` o estado anterior) |
 | `GET /pedidos/{id}?consistencia=fuerte` | Crítica (`@ReadFromPrimary`) | El primario | Leer lo que el mismo cliente acaba de escribir, por ejemplo justo después de `POST /pedidos` |
 
 Cualquier otro valor de `consistencia` responde `400`. La replicación es asíncrona y las réplicas se actualizan con un pequeño retraso (acotado por `max-lag`, 10 s), así que la lectura crítica es la que garantiza ver la escritura anterior. El log distingue las dos: `DB route=REPLICA node=replica1 tx=read-only` y `DB route=PRIMARY node=primary tx=read-only read=critical`.

@@ -1,6 +1,5 @@
 package ec.edu.upse.distribuidas.serviciopedidos.web;
 
-import ec.edu.upse.distribuidas.serviciopedidos.excepcion.PedidoNoCancelableException;
 import ec.edu.upse.distribuidas.serviciopedidos.excepcion.PedidoNoEncontradoException;
 import ec.edu.upse.distribuidas.serviciopedidos.excepcion.ProductoNoEncontradoException;
 import ec.edu.upse.distribuidas.serviciopedidos.excepcion.ServicioProductosNoDisponibleException;
@@ -29,7 +28,7 @@ public class ManejadorErrores {
         return responder(HttpStatus.NOT_FOUND, ex.getMessage(), req);
     }
 
-    @ExceptionHandler({StockInsuficienteException.class, PedidoNoCancelableException.class})
+    @ExceptionHandler(StockInsuficienteException.class)
     public ResponseEntity<ErrorResponse> conflicto(RuntimeException ex, HttpServletRequest req) {
         return responder(HttpStatus.CONFLICT, ex.getMessage(), req);
     }

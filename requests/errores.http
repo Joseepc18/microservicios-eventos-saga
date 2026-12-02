@@ -49,25 +49,6 @@ Content-Type: application/json
   "cantidad": 99999
 }
 
-### Pedido auxiliar para probar la doble cancelación
-# @name pedidoAuxiliar
-# Esperado: 201
-POST {{gateway}}/api/pedidos
-Content-Type: application/json
-
-{
-  "productoId": 2,
-  "cantidad": 1
-}
-
-### Primera cancelación
-# Esperado: 200
-PATCH {{gateway}}/api/pedidos/{{pedidoAuxiliar.response.body.$.id}}/cancelar
-
-### Cancelar un pedido ya cancelado
-# Esperado: 409
-PATCH {{gateway}}/api/pedidos/{{pedidoAuxiliar.response.body.$.id}}/cancelar
-
 # ------------------------------------------------------------------ 400
 
 ### Producto con datos inválidos (nombre vacío, precio y stock negativos)

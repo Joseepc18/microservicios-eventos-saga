@@ -4,14 +4,12 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import ec.edu.upse.distribuidas.serviciopedidos.dominio.Pedido;
-import ec.edu.upse.distribuidas.serviciopedidos.excepcion.PedidoNoCancelableException;
 import ec.edu.upse.distribuidas.serviciopedidos.excepcion.PedidoNoEncontradoException;
 import ec.edu.upse.distribuidas.serviciopedidos.excepcion.ProductoNoEncontradoException;
 import ec.edu.upse.distribuidas.serviciopedidos.excepcion.ServicioProductosNoDisponibleException;
@@ -153,24 +151,5 @@ class PedidoControllerTests {
         mvc.perform(get("/pedidos/9"))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.path").value("/pedidos/9"));
-    }
-
-    @Test
-    void cancelarPedidoYaCanceladoDevuelve409() throws Exception {
-        when(servicio.cancelar(1L)).thenThrow(
-                new PedidoNoCancelableException(1L, ec.edu.upse.distribuidas.serviciopedidos.dominio.EstadoPedido.CANCELADO));
-
-        mvc.perform(patch("/pedidos/1/cancelar")).andExpect(status().isConflict());
-    }
-
-    @Test
-    void cancelarDevuelveElPedidoCancelado() throws Exception {
-        Pedido cancelado = pedido();
-        cancelado.cancelar();
-        when(servicio.cancelar(1L)).thenReturn(cancelado);
-
-        mvc.perform(patch("/pedidos/1/cancelar"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.estado").value("CANCELADO"));
     }
 }

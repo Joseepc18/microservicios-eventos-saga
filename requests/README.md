@@ -6,7 +6,7 @@ Ejemplos reproducibles de todas las operaciones de `servicio-productos` y `servi
 |---|---|
 | [verificacion.http](verificacion.http) | Salud del Gateway y de los servicios, rutas `lb://`, registro de Eureka y la solicitud para comprobar el balanceo |
 | [productos.http](productos.http) | CRUD de productos y descuento de stock |
-| [pedidos.http](pedidos.http) | Crear, consultar, listar y cancelar pedidos; `X-Request-Id` |
+| [pedidos.http](pedidos.http) | Crear, consultar y listar pedidos; `X-Request-Id` |
 | [errores.http](errores.http) | `404`, `409`, `400`, `405` y `415` de ambos servicios |
 | [servicio-caido.http](servicio-caido.http) | `503` con `servicio-productos` detenido (requiere detener contenedores) |
 

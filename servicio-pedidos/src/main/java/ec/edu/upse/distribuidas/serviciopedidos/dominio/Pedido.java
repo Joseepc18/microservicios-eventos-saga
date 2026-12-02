@@ -70,8 +70,4 @@ public class Pedido {
     public Instant getFecha() {
         return fecha;
     }
-
-    public void cancelar() {
-        this.estado = EstadoPedido.CANCELADO;
-    }
 }
