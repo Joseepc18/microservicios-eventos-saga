@@ -1,0 +1,33 @@
+syntax = "proto3";
+
+package pagos.v1;
+
+option go_package = "github.com/Joseepc18/microservicios-eventos-saga/servicio-pagos/gen/pagosv1;pagosv1";
+option java_multiple_files = true;
+option java_package = "ec.edu.upse.distribuidas.pagos.v1";
+
+// Servidor: servicio-pagos (Go). Cliente: servicio-pedidos (Java).
+service ValidacionPagos {
+  // Valida, antes de iniciar la Saga, que el medio de pago pueda usarse para el monto.
+  // No cobra ni reserva fondos: el cobro viaja como comando por RabbitMQ.
+  rpc ValidarMedioPago(ValidarMedioPagoRequest) returns (ValidarMedioPagoResponse);
+}
+
+message ValidarMedioPagoRequest {
+  string medio_pago_id = 1;
+  // Monto en centavos, para no representar dinero con coma flotante.
+  int64 monto_centavos = 2;
+  string correlation_id = 3;
+}
+
+message ValidarMedioPagoResponse {
+  bool valido = 1;
+  MotivoRechazo motivo = 2;
+}
+
+enum MotivoRechazo {
+  MOTIVO_RECHAZO_NO_ESPECIFICADO = 0;
+  MOTIVO_RECHAZO_MEDIO_PAGO_INEXISTENTE = 1;
+  MOTIVO_RECHAZO_MEDIO_PAGO_INACTIVO = 2;
+  MOTIVO_RECHAZO_MONTO_SUPERA_LIMITE = 3;
+}
