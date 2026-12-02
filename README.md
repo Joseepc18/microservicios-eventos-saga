@@ -6,7 +6,7 @@ Reto para evolucionar un sistema de microservicios hacia una arquitectura orient
 
 El punto de partida es un sistema de microservicios en Spring Boot con descubrimiento dinámico (Eureka), un único punto de entrada con balanceo de carga (Spring Cloud Gateway) y una capa PostgreSQL con un nodo primario y dos réplicas de lectura. Todo se levanta con Docker Compose.
 
-> **Estado:** de la parte orientada a eventos solo está la **infraestructura**: el broker RabbitMQ, la base `pagos_db` y la dependencia de Spring AMQP en los dos servicios Java. **Todavía no hay** colas, mensajes, Saga, Outbox ni servicio en Go con gRPC: los servicios se siguen comunicando por HTTP síncrono, como en la [actividad anterior](actividad-anterior/README.md), donde se construyó el sistema base. El diseño de la evolución está en [docs/diseno-eventos.md](docs/diseno-eventos.md).
+> **Estado:** están implementadas la infraestructura (RabbitMQ, `pagos_db`, Spring AMQP) y la parte de **`servicio-pedidos`**: Saga orquestada, Transactional Outbox y consumo idempotente. **Todavía faltan** la reserva de inventario por mensajería en `servicio-productos`, el servicio de pagos en Go y la validación gRPC del medio de pago. Hasta entonces **un pedido nuevo queda en `PENDIENTE`**; el flujo se puede recorrer [publicando a mano los eventos](docs/api.md#publicar-a-mano-los-eventos-de-respuesta). El sistema base se construyó en la [actividad anterior](actividad-anterior/README.md) y el diseño de la evolución está en [docs/diseno-eventos.md](docs/diseno-eventos.md).
 
 ## Equipo
 
@@ -21,12 +21,12 @@ El punto de partida es un sistema de microservicios en Spring Boot con descubrim
 El dominio es un catálogo de productos con pedidos:
 
 - **`servicio-productos`** (dos instancias idénticas) administra el catálogo y el inventario.
-- **`servicio-pedidos`** registra pedidos. Para crear uno consulta y descuenta stock en `servicio-productos` llamándolo por su nombre lógico de Eureka, sin URLs fijas.
+- **`servicio-pedidos`** registra pedidos y orquesta la Saga. Para crear uno consulta el precio en `servicio-productos` por su nombre lógico de Eureka, sin URLs fijas; la reserva, el cobro y la liberación viajan como mensajes y se publican con Transactional Outbox.
 - **`api-gateway`** es el único punto de entrada (`/api/productos/**` y `/api/pedidos/**`). Reparte las solicitudes por turnos entre las instancias registradas en Eureka y reintenta los `GET` ante una instancia caída.
 - **`discovery-server`** (Eureka) mantiene el registro de instancias. Sus tiempos están ajustados para que la caída de una instancia se note en segundos.
 - **PostgreSQL** corre como un primario y dos réplicas físicas con replicación por WAL. Cada servicio tiene su propia base (`productos_db`, `pedidos_db`) y su propio rol, sin acceso a las bases de los demás. `pagos_db` y el rol `pagos_app` ya se crean para `servicio-pagos`, que todavía no existe.
 - **`persistence-routing`** es una librería compartida: envía las escrituras al primario y reparte las lecturas entre las réplicas sanas. Si una réplica cae, sale de la rotación; si ninguna responde, las lecturas pasan al primario. Las lecturas que deben ver una escritura reciente se declaran críticas y van siempre al primario.
-- **RabbitMQ** (con interfaz de administración) ya se levanta con el sistema, pero ningún servicio publica ni consume mensajes todavía.
+- **RabbitMQ** (con interfaz de administración) lleva los mensajes de la Saga. Hoy solo `servicio-pedidos` publica y consume; también declara la topología completa de colas.
 
 Eureka administra solo a los microservicios. La elección de réplicas PostgreSQL es otra responsabilidad y la resuelve `persistence-routing`.
 
@@ -54,7 +54,7 @@ flowchart LR
     end
 
     subgraph red_mensajeria["red_mensajeria"]
-        rabbit["rabbitmq<br/>AMQP host 5672<br/>administración host 15672<br/>(sin colas todavía)"]
+        rabbit["rabbitmq<br/>AMQP host 5672<br/>administración host 15672"]
     end
 
     cliente -->|"HTTP /api/**"| gw
@@ -63,6 +63,7 @@ flowchart LR
     gw -->|"lb://servicio-pedidos"| ped
     ped -->|"por nombre lógico"| prod1
     ped -->|"por nombre lógico"| prod2
+    ped <-->|"mensajes de la Saga"| rabbit
 
     gw -.->|"registro y consulta"| eureka
     negocio -.->|"registro, latido y consulta"| eureka
@@ -250,13 +251,13 @@ Todo el tráfico normal pasa por el Gateway (puerto 8080). La primera solicitud 
 # Catálogo de ejemplo. El header X-Instance-Id indica qué instancia respondió
 curl -i http://127.0.0.1:8080/api/productos
 
-# Crear un pedido de 2 unidades del producto 1: responde 201 con el pedido en estado CREADO
+# Crear un pedido de 2 unidades del producto 1: responde 202 con el pedido en estado PENDIENTE
 curl -i -X POST http://127.0.0.1:8080/api/pedidos \
   -H "Content-Type: application/json" \
-  -d '{"productoId":1,"cantidad":2}'
+  -d '{"productoId":1,"cantidad":2,"medioPagoId":"mp-demo-1"}'
 
-# Consultar y listar pedidos
-curl http://127.0.0.1:8080/api/pedidos/1
+# Consultar (estado, motivo e historial) y listar pedidos
+curl "http://127.0.0.1:8080/api/pedidos/1?consistencia=fuerte"
 curl http://127.0.0.1:8080/api/pedidos
 ```
 
@@ -292,7 +293,7 @@ No hay que cargar nada a mano.
 | 4 | Monitor 24 pulgadas | 139.99 | 40 |
 | 5 | Auriculares | 29.75 | 100 |
 
-**Pedidos.** La tabla `pedido` (la crea [`V1__crear_tabla_pedido.sql`](servicio-pedidos/src/main/resources/db/migration/V1__crear_tabla_pedido.sql)) empieza vacía; los pedidos se crean con `POST /api/pedidos`. Cada pedido descuenta stock del producto.
+**Pedidos.** La tabla `pedido` (la crea [`V1__crear_tabla_pedido.sql`](servicio-pedidos/src/main/resources/db/migration/V1__crear_tabla_pedido.sql)) empieza vacía; los pedidos se crean con `POST /api/pedidos`. [`V2__saga_orquestada.sql`](servicio-pedidos/src/main/resources/db/migration/V2__saga_orquestada.sql) agrega los datos de la Saga, el historial, el outbox y el registro de mensajes procesados; se aplica sola sobre una base existente.
 
 **Bases de datos.** Para consultar a mano (dentro del contenedor, `psql` no pide clave):
 
@@ -326,7 +327,7 @@ docker build -f discovery-server/Dockerfile -t discovery-server .
 
 Las pruebas P01-P10 de este reto **todavía no están implementadas** (issues #8, #9 y #10). Cada una tendrá su script y su evidencia en `docs/evidencias/`.
 
-Las pruebas P01-P08 de la actividad anterior, con sus scripts, evidencias e informe, están en [actividad-anterior/](actividad-anterior/README.md). Usan otra numeración y no corresponden a las de este reto.
+Las pruebas P01-P08 de la actividad anterior, con sus scripts, evidencias e informe, están en [actividad-anterior/](actividad-anterior/README.md). Usan otra numeración y no corresponden a las de este reto. Sus scripts describen el sistema de entonces: los que crean pedidos ya no funcionan con el actual (esperan `201` y no envían `medioPagoId`).
 
 ## Recuperación de componentes
 
@@ -356,7 +357,7 @@ docker compose start rabbitmq    # lo recupera
 docker compose ps                # rabbitmq debe figurar (healthy)
 ```
 
-La caída del broker no cambia `/actuator/health` de los servicios Java (`management.health.rabbit.enabled=false`).
+La caída del broker no cambia `/actuator/health` de los servicios Java (`management.health.rabbit.enabled=false`). `POST /pedidos` sigue respondiendo `202`: el comando queda pendiente en el outbox y se publica cuando el broker vuelve. Para ver los pendientes:\n\n```bash\ndocker compose exec primary sh -c 'psql -U "$POSTGRES_USER" -d pedidos_db -c "SELECT id, tipo, creado_en FROM outbox WHERE enviado_en IS NULL ORDER BY id;"'\n```
 
 ### Una réplica PostgreSQL
 
@@ -415,7 +416,7 @@ También es necesario si el entorno se creó antes de este esquema de bases y ro
 | Código y despliegue | Este repositorio; `docker-compose.yml` |
 | README técnico y diagrama de arquitectura | Este archivo y [docs/diagrama-arquitectura.md](docs/diagrama-arquitectura.md) |
 | Arquitectura y decisiones de diseño | [docs/arquitectura.md](docs/arquitectura.md) |
-| Diseño de la arquitectura orientada a eventos (propuesta) | [docs/diseno-eventos.md](docs/diseno-eventos.md) y [contrato gRPC](proto/pagos/v1/pagos.proto) |
+| Diseño de la arquitectura orientada a eventos | [docs/diseno-eventos.md](docs/diseno-eventos.md) y [contrato gRPC](proto/pagos/v1/pagos.proto) |
 | API REST | [docs/api.md](docs/api.md) |
 | Colección de solicitudes | [requests/](requests/README.md) |
 | Librería de persistencia | [persistence-routing/README.md](persistence-routing/README.md) |
@@ -423,7 +424,7 @@ También es necesario si el entorno se creó antes de este esquema de bases y ro
 | Actividad anterior (plan, informe P01-P08, evidencias y scripts) | [actividad-anterior/](actividad-anterior/README.md) |
 | PDF, video y participación | Pendiente (issue #12) |
 
-Estos documentos describen el sistema base y la infraestructura de mensajería; el resto de la arquitectura orientada a eventos se agregará a medida que se implemente.
+Estos documentos describen lo que está implementado; el resto de la arquitectura orientada a eventos se agregará a medida que se implemente.
 
 ### Colección de solicitudes
 
@@ -431,13 +432,13 @@ Ejemplos de todas las operaciones a través del Gateway, con casos de error y ve
 
 ## Limitaciones conocidas
 
-- Sin failover del primario PostgreSQL ni transacciones distribuidas.
+- Sin failover del primario PostgreSQL ni transacciones distribuidas: la consistencia entre servicios es eventual, mediante la Saga.\n- La Saga no tiene timeout y, hasta que existan sus otros dos participantes, los pedidos quedan en `PENDIENTE`.
 - El Gateway no tiene autenticación y Eureka es un servidor único, sin alta disponibilidad: es un laboratorio, no un despliegue de producción.
 - La replicación es asíncrona: una lectura ordinaria puede no ver una escritura reciente (por eso existen las lecturas críticas).
 - La retención de WAL por slots puede acumular espacio en el primario mientras una réplica está caída (tope: 1 GB).
 - Si una instancia de servicio se cae sin avisar, el Gateway deja de elegirla en ~2 s (health-check); en ese intervalo una escritura dirigida a ella puede fallar (P03 de la actividad anterior). `servicio-pedidos` no usa health-check: en sus llamadas a `servicio-productos` solo reintenta los `GET`.
 
-El detalle y los casos observados están en [docs/arquitectura.md](docs/arquitectura.md), [docs/api.md](docs/api.md#limitación-sin-transacciones-distribuidas) y la sección *Limitaciones observadas* del [informe de la actividad anterior](actividad-anterior/informe-pruebas.md).
+El detalle y los casos observados están en [docs/arquitectura.md](docs/arquitectura.md), [docs/api.md](docs/api.md#limitaciones-de-la-saga) y la sección *Limitaciones observadas* del [informe de la actividad anterior](actividad-anterior/informe-pruebas.md).
 
 ## Colaboración
 

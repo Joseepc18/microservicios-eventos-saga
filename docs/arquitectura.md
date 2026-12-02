@@ -9,16 +9,16 @@
 | `discovery-server` (Eureka) | 1 | Registro y descubrimiento dinámico de servicios |
 | `api-gateway` (Spring Cloud Gateway) | 1 | Punto de entrada HTTP y enrutamiento `lb://` |
 | `servicio-productos` | 2 instancias | Catálogo e inventario de productos |
-| `servicio-pedidos` | 1 instancia | Registro de pedidos; consulta y descuenta stock llamando a `servicio-productos` |
+| `servicio-pedidos` | 1 instancia | Registro de pedidos y orquestación de la Saga |
 | PostgreSQL primario | 1 | Recibe todas las escrituras |
 | PostgreSQL réplicas | 2 | Atienden las lecturas ordinarias |
-| RabbitMQ | 1 | Broker de mensajes (todavía sin colas ni consumidores) |
+| RabbitMQ | 1 | Broker de los mensajes de la Saga |
 
 Eureka administra el descubrimiento de microservicios. No administra las réplicas PostgreSQL: el balanceo HTTP y la selección de conexiones a la base de datos son responsabilidades diferentes.
 
 ## Decisiones de diseño
 
-1. **Dominio:** pedidos y productos. `servicio-pedidos` necesita validar y descontar stock de `servicio-productos`, lo que genera una comunicación real entre servicios por nombre lógico.
+1. **Dominio:** pedidos y productos. `servicio-pedidos` necesita el precio de `servicio-productos` (REST, por nombre lógico) y coordina con él la reserva de inventario (mensajería).
 2. **Base de datos por servicio:** un único clúster PostgreSQL (1 primario + 2 réplicas) con una base lógica por servicio: `productos_db`, `pedidos_db` y `pagos_db` (esta última, creada para `servicio-pagos`, que todavía no existe). Ningún servicio consulta las tablas de otro.
 3. **Enrutamiento de persistencia:** módulo común con `AbstractRoutingDataSource`. Escrituras al primario; lecturas ordinarias repartidas entre réplicas saludables; lecturas críticas posteriores a una escritura dirigidas al primario.
 4. **Sin failover automático** del primario ni transacciones distribuidas (fuera del alcance de la actividad anterior).
@@ -166,7 +166,7 @@ docker compose up -d --build --wait
 
 ## RabbitMQ
 
-Compose levanta un nodo `rabbitmq` (imagen `rabbitmq:4.4-management`). Es la base para la mensajería del [diseño](diseno-eventos.md): **todavía no hay exchanges ni colas propios, ni código que publique o consuma**. La topología la declararán los servicios al implementarse.
+Compose levanta un nodo `rabbitmq` (imagen `rabbitmq:4.4-management`) para la mensajería del [diseño](diseno-eventos.md). `servicio-pedidos` declara la topología completa (exchanges `saga.exchange` y `saga.dlx`, y cada cola con su `.retry` y su `.dlq`), publica sus comandos desde el outbox y consume `pedidos.eventos`. `servicio-productos` y `servicio-pagos` todavía no consumen sus colas, así que los comandos esperan en ellas.
 
 - **Datos persistentes:** volumen `rabbitmq_data` y `hostname: rabbitmq`. El nombre del nodo (`rabbit@<hostname>`) forma parte de la ruta de datos; sin un hostname fijo, cada contenedor nuevo empezaría vacío.
 - **Usuario:** `RABBITMQ_USER` y `RABBITMQ_PASSWORD` del `.env`, creado solo con el volumen vacío. El usuario `guest` por defecto no se usa.
@@ -207,19 +207,23 @@ Los diagramas (componentes con puertos y redes, enrutamiento de persistencia y s
 
 Creación de un pedido (`POST /api/pedidos`), la operación que cruza todos los componentes. La secuencia dibujada está en [diagrama-arquitectura.md](diagrama-arquitectura.md#secuencia-crear-un-pedido).
 
-1. **Cliente a Gateway.** `POST /api/pedidos` con `{"productoId": 1, "cantidad": 2}`. La ruta `/api/pedidos/**` coincide con `lb://servicio-pedidos`; el Gateway quita el prefijo `/api` y elige una instancia registrada en Eureka con su copia local del registro. Eureka no interviene en cada solicitud.
+1. **Cliente a Gateway.** `POST /api/pedidos` con `{"productoId": 1, "cantidad": 2, "medioPagoId": "mp-demo-1"}`. La ruta `/api/pedidos/**` coincide con `lb://servicio-pedidos`; el Gateway quita el prefijo `/api` y elige una instancia registrada en Eureka con su copia local del registro. Eureka no interviene en cada solicitud.
 2. **Gateway a `servicio-pedidos`.** Llega `POST /pedidos`. El `POST` no se reintenta en el Gateway.
-3. **`servicio-pedidos` a `servicio-productos`: consulta.** `GET /productos/{id}` a `http://servicio-productos`, un nombre lógico que Spring Cloud LoadBalancer resuelve con el registro de Eureka y reparte entre las dos instancias. La instancia lee el producto en una réplica (lectura ordinaria, `readOnly`). Si no existe responde `404`; si no hay instancias o no responde, `servicio-pedidos` responde `503`.
-4. **Validación de stock.** Si el stock leído es menor que la cantidad, `servicio-pedidos` responde `409` sin modificar nada.
-5. **`servicio-pedidos` a `servicio-productos`: descuento.** `PATCH /productos/{id}/stock`. La instancia ejecuta una sola sentencia atómica (`UPDATE ... WHERE stock >= cantidad`) en el **primario**, así que dos instancias que descuenten a la vez nunca dejan el stock en negativo. Es la verificación definitiva: si otra solicitud consumió el stock, responde `409`.
-6. **Guardado del pedido.** `servicio-pedidos` inserta el pedido en `pedidos_db` en el **primario** (escritura) con el total calculado (`precio × cantidad`) y responde `201` con `Location`. Entre las llamadas HTTP y el guardado no mantiene ninguna transacción abierta.
-7. **Consulta posterior.** `GET /api/pedidos/{id}?consistencia=fuerte` se atiende desde el primario (lectura crítica, `@ReadFromPrimary`): es la que usa el cliente justo después de crear el pedido, porque una réplica con retraso podría no tenerlo. Sin el parámetro, `GET /api/pedidos/{id}` es una lectura ordinaria y, como el listado `GET /api/pedidos`, se reparte entre las réplicas.
+3. **`servicio-pedidos` a `servicio-productos`: precio.** `GET /productos/{id}` a `http://servicio-productos`, un nombre lógico que Spring Cloud LoadBalancer resuelve con el registro de Eureka y reparte entre las dos instancias. La instancia lee el producto en una réplica (lectura ordinaria, `readOnly`). Si no existe responde `404`; si no hay instancias o no responde, `servicio-pedidos` responde `503`.
+4. **Guardado.** En una sola transacción en el **primario** de `pedidos_db`: el pedido `PENDIENTE` con el total (`precio × cantidad`), su primera línea de historial y el comando `inventario.comando.reservar` en el outbox. Durante la llamada HTTP no hay ninguna transacción abierta.
+5. **Respuesta.** `202` con el pedido y `Location`. El broker no interviene en la solicitud.
+6. **Despacho.** Cada segundo, el despachador toma los pendientes (`FOR UPDATE SKIP LOCKED`), los publica en `saga.exchange` y los marca como enviados solo tras la confirmación del broker.
+7. **Respuestas de los participantes.** `servicio-pedidos` consume `pedidos.eventos`. En una transacción registra el `eventId`, cambia el estado con una sentencia condicional, anota el historial y deja el siguiente comando en el outbox; después hace ACK.
+8. **Consulta.** `GET /api/pedidos/{id}?consistencia=fuerte` se atiende desde el primario (lectura crítica, `@ReadFromPrimary`): una réplica con retraso podría no tener el pedido o su último estado. Sin el parámetro, es una lectura ordinaria y, como el listado, se reparte entre las réplicas.
 
-Qué pasa cuando algo falla (detalle en [api.md](api.md)):
+Estados y transiciones en [api.md](api.md#servicio-pedidos). Qué pasa cuando algo falla:
 
-- **Antes del descuento** (producto inexistente, stock insuficiente, `servicio-productos` caído): no se modifica nada.
-- **Después del descuento**, si falla el guardado: el stock queda descontado sin pedido. No hay transacciones distribuidas; se registra un `ERROR` con el `X-Request-Id` y la corrección es manual.
-- **Una instancia de `servicio-productos` caída:** mientras Eureka no la expulsa (~35 s en el peor caso para que `servicio-pedidos` deje de elegirla), `servicio-pedidos` repite una vez en la otra instancia la consulta del producto (`GET`), así que ese paso no falla. El descuento (`PATCH`) no se reintenta, porque repetirlo podría descontar dos veces: si cae en la instancia caída, el pedido responde `503` y el cliente debe reintentarlo.
+- **Antes de guardar** (producto inexistente, `servicio-productos` caído): no se crea nada.
+- **RabbitMQ caído:** el pedido se crea igual y el comando queda pendiente en el outbox hasta que el broker vuelve.
+- **El proceso cae entre publicar y marcar como enviado:** el mensaje sale otra vez con el mismo `eventId` y el consumidor lo descarta.
+- **Un participante caído:** su comando espera en la cola; el pedido queda en un estado intermedio (la Saga no tiene timeout).
+- **Fallo al procesar un evento:** hasta 3 reintentos por la cola `.retry`; después, `pedidos.eventos.dlq`.
+- **Una instancia de `servicio-productos` caída:** `servicio-pedidos` repite una vez en la otra instancia la consulta del producto.
 - **Una réplica PostgreSQL caída:** las lecturas continúan por la otra réplica (o por el primario si no queda ninguna); el cliente no ve errores.
 
-El mismo `X-Request-Id` viaja del cliente a `servicio-pedidos` y de ahí a `servicio-productos`, de modo que una solicitud se sigue en los logs de ambos servicios.
+El `X-Request-Id` viaja del cliente a `servicio-pedidos` y de ahí a `servicio-productos`; el `correlationId` del pedido acompaña a todos sus mensajes y, con el `eventId`, aparece en los logs.

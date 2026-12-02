@@ -1,6 +1,6 @@
 # Diseño de la arquitectura orientada a eventos
 
-Estado: **propuesta para revisión del equipo**. De lo descrito aquí solo está implementada la infraestructura base (RabbitMQ en Compose, `pagos_db` con `pagos_app` y Spring AMQP en los servicios Java con su indicador de salud desactivado); no hay topología, mensajería, Saga, Outbox ni `servicio-pagos`. El contrato gRPC está en [`proto/pagos/v1/pagos.proto`](../proto/pagos/v1/pagos.proto).
+Estado: **en implementación**. Están hechas la infraestructura base (RabbitMQ en Compose, `pagos_db` con `pagos_app` y Spring AMQP en los servicios Java con su indicador de salud desactivado) y la parte de `servicio-pedidos` (Saga orquestada, topología completa, Outbox, consumo idempotente, reintentos y DLQ). **Faltan** la reserva y liberación por mensajería en `servicio-productos`, `servicio-pagos` y la validación gRPC del medio de pago (con sus respuestas `422` y `503`), así que un pedido nuevo queda en `PENDIENTE`. El contrato gRPC está en [`proto/pagos/v1/pagos.proto`](../proto/pagos/v1/pagos.proto).
 
 ## 1. Proceso de negocio
 
@@ -114,6 +114,8 @@ La llamada gRPC usa un deadline de 2 s. Ante error o timeout nunca se asume que 
 | `pago.evento.aprobado` | pagos | pedidos | `pedidoId`, `cobroId` |
 | `pago.evento.rechazado` | pagos | pedidos | `pedidoId`, `motivo` |
 
+En `datos`, `pedidoId`, `productoId`, `cantidad` y `montoCentavos` son números enteros, y `medioPagoId` y `motivo`, texto. `servicio-pedidos` no usa `cobroId`. `fecha` va en ISO 8601 con zona.
+
 ### Topología
 
 Exchange principal `saga.exchange` (topic, durable).
@@ -193,5 +195,5 @@ En P02 no se detiene el contenedor completo porque crear un pedido necesita el p
 
 ## 9. Puntos por confirmar con el equipo
 
-- Se propone **retirar** `PATCH /pedidos/{id}/cancelar`: cancelar un pedido confirmado exigiría un reembolso, que está fuera del alcance.
+- `PATCH /pedidos/{id}/cancelar` **se retiró**: cancelar un pedido confirmado exigiría un reembolso, que está fuera del alcance.
 - El plazo del enunciado es contradictorio (7 días frente a un cronograma de 10).

@@ -28,7 +28,7 @@ flowchart LR
     end
 
     subgraph red_mensajeria["red_mensajeria"]
-        rabbit["rabbitmq<br/>AMQP host 5672<br/>administración host 15672<br/>(sin colas todavía)"]
+        rabbit["rabbitmq<br/>AMQP host 5672<br/>administración host 15672"]
     end
 
     cliente -->|"HTTP /api/**"| gw
@@ -37,6 +37,7 @@ flowchart LR
     gw -->|"lb://servicio-pedidos"| ped
     ped -->|"por nombre lógico"| prod1
     ped -->|"por nombre lógico"| prod2
+    ped <-->|"mensajes de la Saga"| rabbit
 
     gw -.->|"registro y consulta"| eureka
     negocio -.->|"registro, latido y consulta"| eureka
@@ -54,7 +55,7 @@ Cómo leerlo:
 - **Líneas gruesas:** escrituras y lecturas críticas, que van al primario.
 - **Líneas finas hacia las réplicas:** lecturas ordinarias (`@Transactional(readOnly = true)`), repartidas por turnos entre `replica1` y `replica2`. Si ninguna réplica está apta, el módulo las degrada al primario.
 - **Redes:** el Gateway y Eureka solo están en `red_app`; PostgreSQL solo en `red_datos`; RabbitMQ solo en `red_mensajeria`; los servicios de negocio están en las tres. Por eso el Gateway no puede llegar a la base de datos ni al broker.
-- **RabbitMQ:** aparece sin flechas porque ningún servicio publica ni consume mensajes todavía.
+- **RabbitMQ:** por ahora solo `servicio-pedidos` publica y consume.
 - **Puertos:** los números "host" son los publicados en la máquina del usuario (los de las aplicaciones y RabbitMQ se cambian en `.env`; los de PostgreSQL están fijos en `docker-compose.yml`). Dentro de Compose, cada contenedor usa su puerto interno (el mismo número en las aplicaciones y `5432` en los tres nodos de PostgreSQL).
 
 | Componente | Nombre en Compose | Puerto en el host | Puerto interno |
@@ -89,7 +90,7 @@ Una réplica está apta si responde, sigue en modo recuperación (no fue promovi
 
 ## Secuencia: crear un pedido
 
-`POST /api/pedidos` es la operación que cruza todos los componentes. Al final, el cliente consulta el pedido recién creado.
+`POST /api/pedidos` responde antes de que termine el proceso: la Saga sigue por mensajería. `servicio-productos` y `servicio-pagos` todavía no consumen sus comandos; la parte posterior al `202` describe el [diseño](diseno-eventos.md) y lo que `servicio-pedidos` ya hace con cada respuesta.
 
 ```mermaid
 sequenceDiagram
@@ -97,44 +98,52 @@ sequenceDiagram
     actor C as Cliente
     participant GW as api-gateway
     participant PE as servicio-pedidos
-    participant PR as servicio-productos (instancia 1 o 2)
-    participant DBR as replica1 o replica2
-    participant DBP as primary
+    participant PR as servicio-productos
+    participant DBP as primary (pedidos_db)
+    participant MQ as rabbitmq
+    participant PG as servicio-pagos (pendiente)
 
-    Note over GW,PE: El Gateway y servicio-pedidos eligen la instancia destino con su copia del registro de Eureka. Eureka no interviene en cada solicitud.
-
-    C->>GW: POST /api/pedidos con productoId y cantidad
+    C->>GW: POST /api/pedidos con productoId, cantidad y medioPagoId
     GW->>PE: POST /pedidos (lb://servicio-pedidos, sin el prefijo /api)
-    PE->>PR: GET /productos/{id} (por nombre lógico servicio-productos)
-    PR->>DBR: SELECT en productos_db (lectura ordinaria)
-    DBR-->>PR: producto
-    PR-->>PE: 200 con precio y stock
+    PE->>PR: GET /productos/{id} (precio, por nombre lógico)
+    PR-->>PE: 200 (404 si no existe)
+    PE->>DBP: una transacción: pedido PENDIENTE, historial y outbox
+    PE-->>GW: 202 con Location
+    GW-->>C: 202 PENDIENTE
 
-    alt el producto no existe o el stock no alcanza
-        PE-->>GW: 404 o 409, sin cambios en ninguna base
-        GW-->>C: 404 o 409
-    else hay stock
-        PE->>PR: PATCH /productos/{id}/stock con la cantidad
-        PR->>DBP: UPDATE ... WHERE stock >= cantidad (escritura)
-        PR-->>PE: 200 (409 si otra solicitud consumió el stock)
-        PE->>DBP: INSERT en pedidos_db (escritura)
-        DBP-->>PE: pedido con id
-        PE-->>GW: 201 con Location
-        GW-->>C: 201 con el pedido en estado CREADO
+    PE->>MQ: despachador: inventario.comando.reservar
+    MQ-->>PE: confirmación (el mensaje queda como enviado)
+    MQ->>PR: inventario.comandos
+    PR->>MQ: inventario.evento.reservado
+    MQ->>PE: pedidos.eventos
+    PE->>DBP: INVENTARIO_RESERVADO y comando de cobro en el outbox
+    PE->>MQ: pago.comando.procesar
+    MQ->>PG: pagos.comandos
+
+    alt cobro aprobado
+        PG->>MQ: pago.evento.aprobado
+        MQ->>PE: pedidos.eventos
+        PE->>DBP: CONFIRMADO
+    else cobro rechazado
+        PG->>MQ: pago.evento.rechazado
+        MQ->>PE: pedidos.eventos
+        PE->>DBP: COMPENSANDO y comando de liberación en el outbox
+        PE->>MQ: inventario.comando.liberar
+        MQ->>PR: inventario.comandos
+        PR->>MQ: inventario.evento.liberado
+        MQ->>PE: pedidos.eventos
+        PE->>DBP: RECHAZADO
     end
 
-    Note over C,DBP: Consulta inmediata del pedido recién creado
     C->>GW: GET /api/pedidos/{id}?consistencia=fuerte
     GW->>PE: GET /pedidos/{id}?consistencia=fuerte
-    PE->>DBP: SELECT en pedidos_db (lectura crítica, @ReadFromPrimary)
-    DBP-->>PE: pedido
-    PE-->>GW: 200
-    GW-->>C: 200 con el pedido
+    PE->>DBP: lectura crítica (@ReadFromPrimary)
+    PE-->>C: 200 con estado, motivo e historial
 ```
 
 Puntos que conviene recordar:
 
-- `servicio-pedidos` no abre una transacción durante las llamadas HTTP: la base de datos solo interviene al guardar el pedido.
-- No hay transacciones distribuidas. El stock se descuenta antes de guardar el pedido; si el guardado falla, queda una inconsistencia que se corrige a mano (ver [api.md](api.md#limitación-sin-transacciones-distribuidas)).
-- La consulta de `servicio-pedidos` a `servicio-productos` (`GET`) se repite una vez en otra instancia si falla por conexión; el descuento (`PATCH`) no se reintenta, porque repetirlo podría descontar dos veces. Sin instancias disponibles, responde `503`.
-- La consulta final va al primario porque una réplica con retraso podría no tener todavía el pedido (comprobado en P07, ver el [informe de la actividad anterior](../actividad-anterior/informe-pruebas.md)).
+- `servicio-pedidos` no abre una transacción durante la llamada HTTP.
+- El cambio de estado y el mensaje que provoca se guardan juntos (Transactional Outbox): no puede ocurrir uno sin el otro.
+- La entrega es "al menos una vez"; el consumidor descarta los `eventId` repetidos.
+- La consulta final va al primario porque una réplica con retraso podría no tener el pedido o su último estado.
