@@ -90,7 +90,7 @@ func TestPostgresMigracionesYMediosDeEjemplo(t *testing.T) {
 		t.Fatalf("la migración repetida alteró el saldo: %+v %v", medio, err)
 	}
 	var cantidad int
-	if err := pool.QueryRow(ctx, "SELECT count(*) FROM schema_migrations").Scan(&cantidad); err != nil || cantidad != 2 {
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM schema_migrations").Scan(&cantidad); err != nil || cantidad != len(migraciones) {
 		t.Fatalf("historial: %d, %v", cantidad, err)
 	}
 	// SQL parametrizado: una cadena arbitraria no debe convertirse en una consulta.

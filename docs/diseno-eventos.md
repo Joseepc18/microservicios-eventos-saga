@@ -1,6 +1,6 @@
 # Diseño de la arquitectura orientada a eventos
 
-Estado: **en implementación**. Están hechas la infraestructura base, la parte de `servicio-pedidos` (Saga, Outbox, consumo idempotente, reintentos y DLQ) y `servicio-pagos` en Go con persistencia y validación gRPC (#6). **Faltan** la reserva y liberación por mensajería en productos (#5), los cobros por mensajería en pagos (#7) y el cliente gRPC de pedidos (#4, con sus respuestas `422` y `503`), así que un pedido nuevo queda en `PENDIENTE`. El contrato está en [`proto/pagos/v1/pagos.proto`](../proto/pagos/v1/pagos.proto); [datos, comandos y pruebas de pagos](../servicio-pagos/README.md). Las secciones siguientes describen el diseño completo, incluidos los pasos pendientes.
+Estado: **en implementación**. Están hechas la infraestructura base, la parte de `servicio-pedidos` (Saga, Outbox, consumo idempotente, reintentos y DLQ) y `servicio-pagos` en Go con validación gRPC (#6), cobros por mensajería, Outbox e idempotencia (#7). **Faltan** la reserva y liberación por mensajería en productos (#5) y el cliente gRPC de pedidos (#4, con sus respuestas `422` y `503`), así que un pedido nuevo queda en `PENDIENTE` hasta recibir la reserva. El contrato está en [`proto/pagos/v1/pagos.proto`](../proto/pagos/v1/pagos.proto); [datos, comandos y pruebas de pagos](../servicio-pagos/README.md). Las secciones siguientes describen el diseño completo, incluidos los pasos pendientes.
 
 ## 1. Proceso de negocio
 

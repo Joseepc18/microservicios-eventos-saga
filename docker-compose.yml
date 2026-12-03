@@ -181,6 +181,10 @@ services:
       PGUSER: pagos_app
       PGPASSWORD: ${PAGOS_DB_PASSWORD:?Defina PAGOS_DB_PASSWORD en el archivo .env}
       PGSSLMODE: disable
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USER: ${RABBITMQ_USER:-saga}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?Defina RABBITMQ_PASSWORD en el archivo .env}
     ports:
       - "${PAGOS_GRPC_PORT:-9090}:9090"
     depends_on:

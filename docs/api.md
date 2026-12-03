@@ -129,7 +129,7 @@ Como las réplicas se actualizan con un pequeño retraso, un `GET` inmediatament
 
 Registro de pedidos y **orquestador de la Saga** ([diseño](diseno-eventos.md)). Para crear un pedido consulta el precio en `servicio-productos` por su nombre lógico de Eureka (`http://servicio-productos`, resuelto por Spring Cloud LoadBalancer); el resto del proceso avanza por mensajes de RabbitMQ.
 
-> **Estado actual:** el servicio de pagos Go ya expone validación gRPC (#6), pero faltan la reserva de inventario por mensajería (#5), los cobros (#7) y la llamada gRPC desde pedidos (#4). Por eso **un pedido nuevo queda en `PENDIENTE`**: su comando de reserva espera en `inventario.comandos`. El flujo completo se puede recorrer [publicando a mano los eventos de respuesta](#publicar-a-mano-los-eventos-de-respuesta). La [API gRPC de pagos y sus comandos](../servicio-pagos/README.md#invocar-grpc-y-reproducir-los-rechazos) se puede probar por separado.
+> **Estado actual:** pagos ya expone validación gRPC y procesa cobros por mensajería (#6 y #7). Faltan la reserva de inventario por mensajería (#5) y la llamada gRPC desde pedidos (#4). Por eso **un pedido nuevo queda en `PENDIENTE`**: su comando de reserva espera en `inventario.comandos`. Se puede probar el cobro real [simulando el evento de inventario](#publicar-a-mano-los-eventos-de-respuesta). La [API gRPC de pagos y sus comandos](../servicio-pagos/README.md#invocar-grpc-y-reproducir-los-rechazos) se puede probar por separado.
 
 | Desde | Base |
 |---|---|
@@ -245,9 +245,13 @@ En la interfaz de administración (http://127.0.0.1:15672): **Exchanges → `sag
 }
 ```
 
-- Éxito: `inventario.evento.reservado` y después `pago.evento.aprobado`.
-- Compensación: `inventario.evento.reservado`, `pago.evento.rechazado` (con `"motivo"` en `datos`) y `inventario.evento.liberado`.
+- Éxito con `mp-demo-1`: publique `inventario.evento.reservado`; pedidos solicita el cobro y pagos emite automáticamente `pago.evento.aprobado`.
+- Compensación con `mp-sin-saldo`: publique `inventario.evento.reservado`; pagos emite `pago.evento.rechazado` y el pedido pasa a `COMPENSANDO`. Después publique `inventario.evento.liberado` para simular la liberación pendiente de #5.
 - Sin stock: `inventario.evento.rechazado` (con `"motivo"`).
+
+Con `mp-fallo-transitorio`, el cobro falla dos veces y el tercer intento se aprueba, tras dos
+esperas de 5 s. Estos eventos de inventario solo simulan al participante pendiente: no reservan
+ni liberan stock. Los cobros de pagos sí son reales dentro del simulador y descuentan el saldo.
 
 ### Timeouts y reintentos HTTP
 

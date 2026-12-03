@@ -10,7 +10,7 @@
 | `api-gateway` (Spring Cloud Gateway) | 1 | Punto de entrada HTTP y enrutamiento `lb://` |
 | `servicio-productos` | 2 instancias | Catálogo e inventario de productos |
 | `servicio-pedidos` | 1 instancia | Registro de pedidos y orquestación de la Saga |
-| `servicio-pagos` (Go) | 1 instancia | Persistencia de medios de pago y validación gRPC |
+| `servicio-pagos` (Go) | 1 instancia | Validación gRPC y cobros por mensajería con Outbox e idempotencia |
 | PostgreSQL primario | 1 | Recibe todas las escrituras |
 | PostgreSQL réplicas | 2 | Atienden las lecturas ordinarias |
 | RabbitMQ | 1 | Broker de los mensajes de la Saga |
@@ -169,23 +169,32 @@ docker compose up -d --build --wait
 
 `servicio-pagos:9090` expone `ValidarMedioPago` sobre HTTP/2 sin TLS. Se localiza por DNS
 de Compose, sin Eureka, y se conecta solo a `red_datos` y `red_mensajeria`. El cliente de
-pedidos se integrará en #4; los cobros por RabbitMQ, en #7.
+pedidos se integrará en #4. Los cobros por RabbitMQ ya están implementados (#7).
 
 El servicio aplica migraciones SQL embebidas en `pagos_db`, con historial, checksum y bloqueo
 transaccional. Crea `medio_pago` y cuatro ejemplos: válido, inactivo, sin saldo y con dos
-fallos transitorios de cobro configurados. Solo comprueba existencia, estado activo y límite;
-no consume saldo ni fallos. Cada consulta tiene timeout de 1 s y respeta el deadline del cliente.
+fallos transitorios de cobro configurados. La validación gRPC solo comprueba existencia, estado
+activo y límite; no consume saldo ni fallos. Cada consulta tiene timeout de 1 s y respeta el deadline del cliente.
 El healthcheck usa `grpc.health.v1.Health/Check` y comprueba PostgreSQL, sin depender de RabbitMQ.
 [Datos, rechazos reproducibles y pruebas](../servicio-pagos/README.md).
 
+El consumidor de `pagos.comandos` procesa `pago.comando.procesar`. Registra el mensaje,
+actualiza saldo, guarda un único `cobro` por pedido y crea su respuesta en `outbox`, todo en
+una transacción. Rechazos de negocio no cambian el saldo. El despachador usa `SKIP LOCKED`,
+publisher confirms y publicación `mandatory`; conserva el `eventId` si debe reenviar.
+El consumidor confirma después del commit, reintenta fallos transitorios hasta tres veces
+por la cola `.retry` (TTL 5 s) y deriva descartes a `.dlq`. Los dos fallos del medio transitorio
+se persisten por pedido en `intento_cobro`, sin marcar el mensaje como procesado hasta completarlo.
+Consumidor y despachador se reconectan sin reiniciar el servidor gRPC.
+
 ## RabbitMQ
 
-Compose levanta un nodo `rabbitmq` (imagen `rabbitmq:4.4-management`) para la mensajería del [diseño](diseno-eventos.md). `servicio-pedidos` declara la topología completa (exchanges `saga.exchange` y `saga.dlx`, y cada cola con su `.retry` y su `.dlq`), publica sus comandos desde el outbox y consume `pedidos.eventos`. `servicio-productos` y `servicio-pagos` todavía no consumen sus colas, así que los comandos esperan en ellas.
+Compose levanta un nodo `rabbitmq` (imagen `rabbitmq:4.4-management`) para la mensajería del [diseño](diseno-eventos.md). Pedidos y pagos declaran la topología completa (exchanges `saga.exchange` y `saga.dlx`, y cada cola con su `.retry` y su `.dlq`) y publican desde Outbox. Pedidos consume `pedidos.eventos` y pagos consume `pagos.comandos`. Falta el consumidor de inventario (#5): sus comandos esperan en `inventario.comandos`.
 
 - **Datos persistentes:** volumen `rabbitmq_data` y `hostname: rabbitmq`. El nombre del nodo (`rabbit@<hostname>`) forma parte de la ruta de datos; sin un hostname fijo, cada contenedor nuevo empezaría vacío.
 - **Usuario:** `RABBITMQ_USER` y `RABBITMQ_PASSWORD` del `.env`, creado solo con el volumen vacío. El usuario `guest` por defecto no se usa.
 - **Healthcheck:** `rabbitmq-diagnostics check_port_connectivity`, saludable cuando sus puertos aceptan conexiones.
-- **Conexión de los servicios:** `rabbitmq:5672` en `red_mensajeria`, con las variables `SPRING_RABBITMQ_*` de `docker-compose.yml`.
+- **Conexión de los servicios:** `rabbitmq:5672` en `red_mensajeria`, con variables `SPRING_RABBITMQ_*` para Java y `RABBITMQ_*` para Go.
 - **Salud de los servicios Java:** `management.health.rabbit.enabled=false`. El Gateway consulta `/actuator/health`; con el indicador activo, al caer el broker dejaría de enviar solicitudes REST que no dependen de él. Por el mismo motivo no hay `depends_on` hacia `rabbitmq`. El estado del broker se consulta con `docker compose ps` o en la interfaz de administración.
 
 ## Puertos
