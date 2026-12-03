@@ -14,6 +14,7 @@ import (
 	"time"
 
 	pb "github.com/Joseepc18/microservicios-eventos-saga/servicio-pagos/gen/pagosv1"
+	"github.com/Joseepc18/microservicios-eventos-saga/servicio-pagos/internal/mensajeria"
 	"github.com/Joseepc18/microservicios-eventos-saga/servicio-pagos/internal/pagos"
 	"github.com/Joseepc18/microservicios-eventos-saga/servicio-pagos/internal/persistencia"
 	"github.com/Joseepc18/microservicios-eventos-saga/servicio-pagos/internal/salud"
@@ -62,6 +63,10 @@ func ejecutar(log *slog.Logger, args []string) error {
 	if os.Getenv("PGPASSWORD") == "" {
 		return errors.New("defina PGPASSWORD para el rol pagos_app")
 	}
+	configRabbit, err := mensajeria.ConfigDesdeEntorno()
+	if err != nil {
+		return err
+	}
 	config, err := pgxpool.ParseConfig("") // Variables PGHOST, PGPORT, PGDATABASE, PGUSER, PGPASSWORD y PGSSLMODE.
 	if err != nil {
 		return fmt.Errorf("configuración PostgreSQL inválida: %w", err)
@@ -86,6 +91,12 @@ func ejecutar(log *slog.Logger, args []string) error {
 		return err
 	}
 	defer listener.Close()
+	cobros := persistencia.Cobros{Pool: pool}
+	trabajador := mensajeria.Trabajador{Config: configRabbit, Procesar: cobros.Procesar, Despachar: cobros.Despachar, Log: log}
+	mensajeriaCtx, detenerMensajeria := context.WithCancel(ctx)
+	finMensajeria := make(chan struct{})
+	go func() { defer close(finMensajeria); trabajador.Run(mensajeriaCtx) }()
+	defer func() { detenerMensajeria(); <-finMensajeria }()
 	servidor := grpc.NewServer()
 	pb.RegisterValidacionPagosServer(servidor, pagos.NuevoServicio(persistencia.Medios{Pool: pool}, log))
 	healthpb.RegisterHealthServer(servidor, &salud.Servicio{Ping: pool.Ping})

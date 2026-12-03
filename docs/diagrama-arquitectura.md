@@ -34,6 +34,7 @@ flowchart LR
     pagos["servicio-pagos (Go)<br/>gRPC host 9090<br/>red_datos y red_mensajeria"]
     cliente -->|"gRPC de validación"| pagos
     pagos -->|"pagos_db, primario"| primary
+    pagos <-->|"comandos de cobro y resultados"| rabbit
 
     cliente -->|"HTTP /api/**"| gw
     gw -->|"lb://servicio-productos"| prod1
@@ -59,7 +60,7 @@ Cómo leerlo:
 - **Líneas gruesas:** escrituras y lecturas críticas, que van al primario.
 - **Líneas finas hacia las réplicas:** lecturas ordinarias (`@Transactional(readOnly = true)`), repartidas por turnos entre `replica1` y `replica2`. Si ninguna réplica está apta, el módulo las degrada al primario.
 - **Redes:** el Gateway y Eureka solo están en `red_app`; PostgreSQL solo en `red_datos`; RabbitMQ solo en `red_mensajeria`; los servicios Java de negocio están en las tres. Pagos está en datos y mensajería, sin Eureka. El Gateway no puede llegar a la base de datos ni al broker.
-- **RabbitMQ:** por ahora solo `servicio-pedidos` publica y consume.
+- **RabbitMQ:** pedidos y pagos publican y consumen; falta el consumidor de inventario (#5).
 - **Puertos:** los números "host" son los publicados en la máquina del usuario (los de las aplicaciones y RabbitMQ se cambian en `.env`; los de PostgreSQL están fijos en `docker-compose.yml`). Dentro de Compose, cada contenedor usa su puerto interno (el mismo número en las aplicaciones y `5432` en los tres nodos de PostgreSQL).
 
 | Componente | Nombre en Compose | Puerto en el host | Puerto interno |
@@ -95,7 +96,9 @@ Una réplica está apta si responde, sigue en modo recuperación (no fue promovi
 
 ## Secuencia: crear un pedido
 
-`POST /api/pedidos` responde antes de que termine el proceso: la Saga sigue por mensajería. `servicio-productos` y `servicio-pagos` todavía no consumen sus comandos; la parte posterior al `202` describe el [diseño](diseno-eventos.md) y lo que `servicio-pedidos` ya hace con cada respuesta.
+`POST /api/pedidos` responde antes de que termine el proceso: la Saga sigue por mensajería.
+Pagos ya consume sus comandos y responde; falta el consumidor de inventario (#5). Las operaciones
+de inventario posteriores al `202` describen el [diseño](diseno-eventos.md), todavía pendiente.
 
 ```mermaid
 sequenceDiagram
@@ -106,7 +109,7 @@ sequenceDiagram
     participant PR as servicio-productos
     participant DBP as primary (pedidos_db)
     participant MQ as rabbitmq
-    participant PG as servicio-pagos (cobros pendientes)
+    participant PG as servicio-pagos
 
     C->>GW: POST /api/pedidos con productoId, cantidad y medioPagoId
     GW->>PE: POST /pedidos (lb://servicio-pedidos, sin el prefijo /api)

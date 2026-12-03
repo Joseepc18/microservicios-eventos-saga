@@ -15,7 +15,7 @@ import (
 //go:embed migraciones/*.sql
 var archivos embed.FS
 
-var migraciones = []string{"V1__crear_medio_pago.sql", "V2__medios_de_ejemplo.sql"}
+var migraciones = []string{"V1__crear_medio_pago.sql", "V2__medios_de_ejemplo.sql", "V3__cobros_y_mensajeria.sql"}
 
 // Migrar aplica el esquema y los datos una sola vez, incluso con arranques simultáneos.
 // Las migraciones viven en el binario: funcionan también sobre un volumen ya existente.
