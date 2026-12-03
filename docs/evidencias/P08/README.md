@@ -3,7 +3,7 @@
 - **Script:** [`scripts/p08-broker-caido.sh`](../../../scripts/p08-broker-caido.sh)
 - **Salida completa:** [salida.txt](salida.txt)
 - **Logs correlacionados:** [logs-saga.txt](logs-saga.txt)
-- **Ejecución:** `2026-12-03 22:10:44 UTC` sobre el entorno limpio de Docker Compose (`impl-issue-8`), deteniendo únicamente `rabbitmq`.
+- **Ejecución:** `2026-12-03 22:32:51 UTC` sobre el entorno limpio de Docker Compose (`rev-issue-8`), deteniendo únicamente `rabbitmq`.
 
 ## Resultado esperado
 
@@ -15,13 +15,13 @@
 
 - **Con `rabbitmq` detenido (`Exited`):**
   - `GET /actuator/health` en el Gateway respondió `200` y `servicio-pagos` respondió `SERVING` en su healthcheck gRPC.
-  - `POST /api/pedidos` respondió `202` (`0,064 s`) con `pedidoId=2`, `estado=PENDIENTE` y `correlationId=664fc9da-df21-406d-816c-159898e40019`.
+  - `POST /api/pedidos` respondió `202` (`0,060 s`) con `pedidoId=2`, `estado=PENDIENTE` y `correlationId=1e0c0685-2622-409e-88eb-28d4b0e123a4`.
   - Tras esperar 3 s, `pedidos_db.outbox` tenía `1` fila pendiente (`id=3`, `tipo=inventario.comando.reservar`, `enviado_en` nulo), `0` reservas en `productos_db` y `0` cobros en `pagos_db`.
   - En `logs-saga.txt`, `DespachadorOutbox` registró cada intento fallido manteniendo el mensaje pendiente mientras el broker no respondía.
 - **Tras `docker compose start rabbitmq` (sin reiniciar servicios):**
-  - El pedido `2` alcanzó `CONFIRMADO` **15 s** después de iniciar `rabbitmq`.
+  - El pedido `2` alcanzó `CONFIRMADO` **13 s** después de iniciar `rabbitmq`.
   - Los 5 servicios (`api-gateway`, `servicio-productos-1`, `servicio-productos-2`, `servicio-pedidos` y `servicio-pagos`) mantuvieron exactamente el mismo `StartedAt` inicial (cero reinicios).
-  - `pedidos_db.outbox` quedó con `0` pendientes y los 2 comandos marcados con `enviado_en` (`inventario.comando.reservar` a las `22:11:38.99Z` y `pago.comando.procesar` a las `22:11:42.01Z`).
+  - `pedidos_db.outbox` quedó con `0` pendientes y los 2 comandos marcados con `enviado_en` (`inventario.comando.reservar` a las `22:33:14.91Z` y `pago.comando.procesar` a las `22:33:19.93Z`).
   - Transiciones exactas sin duplicados: `NULL -> PENDIENTE`, `PENDIENTE -> INVENTARIO_RESERVADO`, `INVENTARIO_RESERVADO -> CONFIRMADO` (3 filas).
   - Sin efectos duplicados: `1` fila en `productos_db.reserva_inventario` (`RESERVADA`, stock `100000 -> 99998`), `1` fila en `pagos_db.cobro` (`APROBADO`, saldo de `mp-demo-1` `4998000 -> 4996000` centavos) y conteos exactos en `mensaje_procesado` (`pedidos_db=2`, `productos_db=1`, `pagos_db=1`).
 - **Verificación automática del script:** `fallos=0` (`P08 OK`).

@@ -3,7 +3,7 @@
 - **Script:** [`scripts/p01-flujo-exitoso.sh`](../../../scripts/p01-flujo-exitoso.sh)
 - **Salida completa:** [salida.txt](salida.txt)
 - **Logs correlacionados:** [logs-saga.txt](logs-saga.txt)
-- **Ejecución:** `2026-12-03 22:09:19 UTC` desde un entorno limpio con Docker Compose (`10` contenedores saludables, volúmenes nuevos).
+- **Ejecución:** `2026-12-03 22:32:30 UTC` desde un entorno limpio con Docker Compose (`10` contenedores saludables, volúmenes nuevos).
 
 ## Resultado esperado
 
@@ -15,13 +15,13 @@ Al enviar `POST /api/pedidos` con un producto válido y un medio de pago activo 
 
 ## Resultado obtenido
 
-- **Solicitud inicial:** `POST /api/pedidos` respondió `202` (`1,55 s`) con `pedidoId=1`, `estado=PENDIENTE`, `total=20.00` y `correlationId=c3a102f0-c2c2-4452-a21e-18775814644f`.
+- **Solicitud inicial:** `POST /api/pedidos` respondió `202` (`0,60 s`) con `pedidoId=1`, `estado=PENDIENTE`, `total=20.00` y `correlationId=31db0deb-9293-4f2c-8695-ff9167d56b03`.
 - **Estado final (`GET /api/pedidos/1?consistencia=fuerte`):** `CONFIRMADO` (`motivo=null`).
 - **Transiciones en `pedidos_db.pedido_transicion`:** 3 filas exactas (`NULL -> PENDIENTE`, `PENDIENTE -> INVENTARIO_RESERVADO`, `INVENTARIO_RESERVADO -> CONFIRMADO`).
 - **Eventos y Outbox (todos con `enviado_en IS NOT NULL`):**
-  - `pedidos_db.outbox`: `inventario.comando.reservar` (`f6eb559e-...`), `pago.comando.procesar` (`e2f1704d-...`).
-  - `productos_db`: procesó `inventario.comando.reservar` y envió `inventario.evento.reservado` (`a009f742-...`).
-  - `pagos_db`: procesó `pago.comando.procesar` y envió `pago.evento.aprobado` (`48e1aa5f-...`).
+  - `pedidos_db.outbox`: `inventario.comando.reservar` (`ec0cea36-...`), `pago.comando.procesar` (`075662a0-...`).
+  - `productos_db`: procesó `inventario.comando.reservar` y envió `inventario.evento.reservado` (`dcc67931-...`).
+  - `pagos_db`: procesó `pago.comando.procesar` y envió `pago.evento.aprobado` (`3f58a6f9-...`).
   - `pedidos_db.mensaje_procesado`: registró `inventario.evento.reservado` y `pago.evento.aprobado`.
 - **Efecto persistido:**
   - `productos_db`: stock del producto 6 pasó de `100000` a `99998`; 1 fila en `reserva_inventario` (`RESERVADA`, `cantidad=2`).
