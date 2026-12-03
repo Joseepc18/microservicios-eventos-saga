@@ -1,4 +1,4 @@
-# Sistema completo: Eureka, Gateway, dos instancias de productos, pedidos, RabbitMQ y
+# Sistema completo: Eureka, Gateway, dos instancias de productos, pedidos, pagos, RabbitMQ y
 # la capa PostgreSQL (1 primario + 2 réplicas de lectura).
 #
 # Uso: copiar .env.example a .env, ajustar valores y ejecutar `docker compose up -d --build`.
@@ -107,6 +107,8 @@ services:
       # Se anuncia el nombre del servicio (no la IP): el contenedor está en varias redes y
       # una IP elegida al azar podría ser inalcanzable para el Gateway.
       EUREKA_INSTANCE_HOSTNAME: servicio-productos-1
+      # Permite apagar el consumidor de inventario.comandos (P02) sin detener el servicio REST.
+      SPRING_RABBITMQ_LISTENER_SIMPLE_AUTO_STARTUP: ${SPRING_RABBITMQ_LISTENER_SIMPLE_AUTO_STARTUP:-true}
     ports:
       - "${PRODUCTOS_1_PORT:-8081}:8081"
     depends_on:
@@ -130,6 +132,8 @@ services:
       SERVER_PORT: "8082"
       INSTANCE_ID: ${PRODUCTOS_2_INSTANCE_ID:-productos-2}
       EUREKA_INSTANCE_HOSTNAME: servicio-productos-2
+      # Permite apagar el consumidor de inventario.comandos (P02) sin detener el servicio REST.
+      SPRING_RABBITMQ_LISTENER_SIMPLE_AUTO_STARTUP: ${SPRING_RABBITMQ_LISTENER_SIMPLE_AUTO_STARTUP:-true}
     ports:
       - "${PRODUCTOS_2_PORT:-8082}:8082"
     depends_on:
@@ -153,8 +157,8 @@ services:
       SERVER_PORT: "8083"
       INSTANCE_ID: ${PEDIDOS_INSTANCE_ID:-pedidos-1}
       EUREKA_INSTANCE_HOSTNAME: servicio-pedidos
-      # gRPC de validación del medio de pago. servicio-pagos todavía no está en este archivo, así
-      # que POST /pedidos responde 503. No lleva depends_on: pedidos arranca sin él.
+      # gRPC de validación del medio de pago. No lleva depends_on: pedidos arranca y atiende
+      # consultas aunque servicio-pagos esté detenido (POST /pedidos responde 503).
       PAGOS_GRPC_DIRECCION: ${PAGOS_GRPC_DIRECCION:-servicio-pagos:9090}
     ports:
       - "${PEDIDOS_PORT:-8083}:8083"
@@ -166,6 +170,40 @@ services:
     healthcheck: *java-healthcheck
     networks:
       - red_app
+      - red_datos
+      - red_mensajeria
+
+  # ---------------------------------------------------------------- Pagos (Go / gRPC)
+  # Descubrimiento por DNS de Compose: servicio-pagos:9090, sin registro en Eureka.
+  servicio-pagos:
+    build:
+      context: .
+      dockerfile: servicio-pagos/Dockerfile
+    image: servicio-pagos:local
+    environment:
+      GRPC_PORT: "9090"
+      PGHOST: primary
+      PGPORT: "5432"
+      PGDATABASE: pagos_db
+      PGUSER: pagos_app
+      PGPASSWORD: ${PAGOS_DB_PASSWORD:?Defina PAGOS_DB_PASSWORD en el archivo .env}
+      PGSSLMODE: disable
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USER: ${RABBITMQ_USER:-saga}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?Defina RABBITMQ_PASSWORD en el archivo .env}
+    ports:
+      - "${PAGOS_GRPC_PORT:-9090}:9090"
+    depends_on:
+      primary:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/app/servidor", "healthcheck"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+    networks:
       - red_datos
       - red_mensajeria
 

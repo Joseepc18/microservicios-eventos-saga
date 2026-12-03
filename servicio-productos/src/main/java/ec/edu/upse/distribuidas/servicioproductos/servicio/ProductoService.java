@@ -2,7 +2,6 @@ package ec.edu.upse.distribuidas.servicioproductos.servicio;
 
 import ec.edu.upse.distribuidas.servicioproductos.dominio.Producto;
 import ec.edu.upse.distribuidas.servicioproductos.excepcion.ProductoNoEncontradoException;
-import ec.edu.upse.distribuidas.servicioproductos.excepcion.StockInsuficienteException;
 import ec.edu.upse.distribuidas.servicioproductos.repositorio.ProductoRepository;
 import ec.edu.upse.distribuidas.servicioproductos.web.ProductoRequest;
 import java.util.List;
@@ -46,26 +45,5 @@ public class ProductoService {
             throw new ProductoNoEncontradoException(id);
         }
         repositorio.deleteById(id);
-    }
-
-    /** Descuenta stock; 404 si el producto no existe y 409 si no alcanza. */
-    @Transactional
-    public Producto descontarStock(Long id, int cantidad) {
-        if (repositorio.descontarStock(id, cantidad) == 0) {
-            if (!repositorio.existsById(id)) {
-                throw new ProductoNoEncontradoException(id);
-            }
-            throw new StockInsuficienteException(id, cantidad);
-        }
-        return obtener(id);
-    }
-
-    /** Repone stock (lo usa servicio-pedidos al cancelar un pedido); 404 si el producto no existe. */
-    @Transactional
-    public Producto reponerStock(Long id, int cantidad) {
-        if (repositorio.reponerStock(id, cantidad) == 0) {
-            throw new ProductoNoEncontradoException(id);
-        }
-        return obtener(id);
     }
 }

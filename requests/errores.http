@@ -31,7 +31,7 @@ GET {{gateway}}/api/productos/1/inexistente
 
 # ------------------------------------------------------------------ 422
 
-### Medio de pago no válido (requiere servicio-pagos; sin él responde 503). No se crea el pedido
+### Medio de pago inexistente. No se crea el pedido
 # Esperado: 422
 POST {{gateway}}/api/pedidos
 Content-Type: application/json
@@ -42,15 +42,15 @@ Content-Type: application/json
   "medioPagoId": "mp-inexistente"
 }
 
-# ------------------------------------------------------------------ 409
-
-### Descontar más stock del disponible
-# Esperado: 409
-PATCH {{gateway}}/api/productos/1/stock
+### Medio de pago inactivo. No se crea el pedido
+# Esperado: 422
+POST {{gateway}}/api/pedidos
 Content-Type: application/json
 
 {
-  "cantidad": 99999
+  "productoId": 2,
+  "cantidad": 1,
+  "medioPagoId": "mp-inactivo"
 }
 
 # ------------------------------------------------------------------ 400
@@ -64,15 +64,6 @@ Content-Type: application/json
   "nombre": "",
   "precio": -1,
   "stock": -5
-}
-
-### Descontar stock con una cantidad inválida
-# Esperado: 400
-PATCH {{gateway}}/api/productos/1/stock
-Content-Type: application/json
-
-{
-  "cantidad": 0
 }
 
 ### Pedido con datos inválidos

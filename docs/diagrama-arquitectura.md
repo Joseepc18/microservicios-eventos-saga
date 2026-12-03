@@ -31,14 +31,20 @@ flowchart LR
         rabbit["rabbitmq<br/>AMQP host 5672<br/>administración host 15672"]
     end
 
+    pagos["servicio-pagos (Go)<br/>gRPC host 9090<br/>red_datos y red_mensajeria"]
+    pagos -->|"pagos_db, primario"| primary
+    pagos <-->|"comandos de cobro y resultados"| rabbit
+
     cliente -->|"HTTP /api/**"| gw
     gw -->|"lb://servicio-productos"| prod1
     gw -->|"lb://servicio-productos"| prod2
     gw -->|"lb://servicio-pedidos"| ped
     ped -->|"por nombre lógico"| prod1
     ped -->|"por nombre lógico"| prod2
+    ped -->|"ValidarMedioPago (gRPC)"| pagos
     ped <-->|"mensajes de la Saga"| rabbit
-    ped -.->|"ValidarMedioPago (gRPC)"| pagos["servicio-pagos<br/>gRPC 9090<br/>pendiente"]
+    prod1 <-->|"inventario.comandos / eventos"| rabbit
+    prod2 <-->|"inventario.comandos / eventos"| rabbit
 
     gw -.->|"registro y consulta"| eureka
     negocio -.->|"registro, latido y consulta"| eureka
@@ -52,12 +58,12 @@ flowchart LR
 
 Cómo leerlo:
 
-- **gRPC:** `servicio-pagos` todavía no está en Compose; la línea muestra a quién llama `servicio-pedidos` antes de crear un pedido.
+- **gRPC:** `servicio-pedidos` llama a `servicio-pagos:9090` (`ValidarMedioPago`, sin TLS ni Eureka) antes de crear un pedido.
 - **Líneas punteadas hacia Eureka:** descubrimiento. Cada aplicación se registra en Eureka y envía un latido cada 5 s. El Gateway y `servicio-pedidos` copian el registro cada 5 s y eligen la instancia con su copia local, por lo que Eureka no está en el camino de cada solicitud.
 - **Líneas gruesas:** escrituras y lecturas críticas, que van al primario.
 - **Líneas finas hacia las réplicas:** lecturas ordinarias (`@Transactional(readOnly = true)`), repartidas por turnos entre `replica1` y `replica2`. Si ninguna réplica está apta, el módulo las degrada al primario.
-- **Redes:** el Gateway y Eureka solo están en `red_app`; PostgreSQL solo en `red_datos`; RabbitMQ solo en `red_mensajeria`; los servicios de negocio están en las tres. Por eso el Gateway no puede llegar a la base de datos ni al broker.
-- **RabbitMQ:** por ahora solo `servicio-pedidos` publica y consume.
+- **Redes:** el Gateway y Eureka solo están en `red_app`; PostgreSQL solo en `red_datos`; RabbitMQ solo en `red_mensajeria`; los servicios Java de negocio están en las tres. Pagos está en datos y mensajería, sin Eureka. El Gateway no puede llegar a la base de datos ni al broker.
+- **RabbitMQ:** los tres servicios (`servicio-pedidos`, las dos instancias de `servicio-productos` y `servicio-pagos`) publican mediante outbox y consumen sus colas.
 - **Puertos:** los números "host" son los publicados en la máquina del usuario (los de las aplicaciones y RabbitMQ se cambian en `.env`; los de PostgreSQL están fijos en `docker-compose.yml`). Dentro de Compose, cada contenedor usa su puerto interno (el mismo número en las aplicaciones y `5432` en los tres nodos de PostgreSQL).
 
 | Componente | Nombre en Compose | Puerto en el host | Puerto interno |
@@ -67,6 +73,7 @@ Cómo leerlo:
 | servicio-productos, instancia 1 | `servicio-productos-1` | 8081 (`PRODUCTOS_1_PORT`) | 8081 |
 | servicio-productos, instancia 2 | `servicio-productos-2` | 8082 (`PRODUCTOS_2_PORT`) | 8082 |
 | servicio-pedidos | `servicio-pedidos` | 8083 (`PEDIDOS_PORT`) | 8083 |
+| servicio-pagos (Go/gRPC) | `servicio-pagos` | 9090 (`PAGOS_GRPC_PORT`) | 9090 |
 | PostgreSQL primario | `primary` | 5432 | 5432 |
 | PostgreSQL réplica 1 | `replica1` | 5433 | 5432 |
 | PostgreSQL réplica 2 | `replica2` | 5434 | 5432 |
@@ -92,7 +99,7 @@ Una réplica está apta si responde, sigue en modo recuperación (no fue promovi
 
 ## Secuencia: crear un pedido
 
-`POST /api/pedidos` responde antes de que termine el proceso: la Saga sigue por mensajería. `servicio-pagos` todavía no existe (hoy la secuencia termina en un `503` en el paso de validación) y `servicio-productos` no consume sus comandos; la parte posterior al `202` describe el [diseño](diseno-eventos.md) y lo que `servicio-pedidos` ya hace con cada respuesta.
+`POST /api/pedidos` valida el medio de pago por gRPC antes de responder `202` y continúa la Saga por mensajería entre los tres participantes (`servicio-pedidos`, `servicio-productos` y `servicio-pagos`).
 
 ```mermaid
 sequenceDiagram
@@ -103,7 +110,7 @@ sequenceDiagram
     participant PR as servicio-productos
     participant DBP as primary (pedidos_db)
     participant MQ as rabbitmq
-    participant PG as servicio-pagos (pendiente)
+    participant PG as servicio-pagos
 
     C->>GW: POST /api/pedidos con productoId, cantidad y medioPagoId
     GW->>PE: POST /pedidos (lb://servicio-pedidos, sin el prefijo /api)

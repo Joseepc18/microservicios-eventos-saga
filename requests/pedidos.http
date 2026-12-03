@@ -1,16 +1,14 @@
 # servicio-pedidos a través del Gateway. Documentación: docs/api.md.
 # Ejecutar en orden: las solicitudes siguientes usan el pedido creado por "Crear pedido".
 # Crear un pedido consulta el precio en servicio-productos, valida el medio de pago por gRPC e inicia
-# la Saga por mensajería.
-# ATENCIÓN: mientras no exista servicio-pagos (#6), crear un pedido responde 503 y no guarda nada.
-# Con servicio-pagos, y mientras falte la reserva por mensajería (#5), el pedido queda PENDIENTE.
-# Para recorrer la Saga a mano, ver "Publicar a mano los eventos de respuesta" en docs/api.md.
+# la Saga por mensajería (reserva en servicio-productos, cobro en servicio-pagos y compensación si falla).
+# Para probar duplicados o DLQ a mano, ver "Publicar a mano los eventos de respuesta" en docs/api.md.
 
 @gateway = http://127.0.0.1:8080
 
-### Crear pedido (responde 202 con el pedido PENDIENTE y el header Location; total = precio x cantidad)
+### Crear pedido (responde 202 PENDIENTE con Location; con mp-demo-1 la Saga avanza a CONFIRMADO)
 # @name crearPedido
-# Esperado: 202 (503 mientras no exista servicio-pagos)
+# Esperado: 202
 POST {{gateway}}/api/pedidos
 Content-Type: application/json
 
@@ -33,7 +31,7 @@ GET {{gateway}}/api/pedidos/{{crearPedido.response.body.$.id}}
 GET {{gateway}}/api/pedidos
 
 ### Crear pedido con un X-Request-Id propio (queda en los logs de servicio-pedidos y servicio-productos)
-# Esperado: 202 (503 mientras no exista servicio-pagos)
+# Esperado: 202
 POST {{gateway}}/api/pedidos
 Content-Type: application/json
 X-Request-Id: prueba-p04-1

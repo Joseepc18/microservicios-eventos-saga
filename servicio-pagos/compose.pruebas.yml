@@ -1,0 +1,30 @@
+# Combinar con docker-compose.yml desde la raíz. Reutiliza el rol y la red de pagos.
+services:
+  servicio-pagos:
+    build:
+      target: pruebas
+    image: servicio-pagos-pruebas:local
+    environment:
+      PAGOS_TEST_POSTGRES: "1"
+      PAGOS_TEST_RABBITMQ: "1"
+      RABBITMQ_HOST: rabbitmq-pruebas
+    depends_on:
+      rabbitmq-pruebas:
+        condition: service_healthy
+    healthcheck:
+      disable: true
+    command: ["go", "test", "-race", "-count=1", "./..."]
+  # Broker aislado, sin puertos publicados ni volúmenes compartidos con la aplicación.
+  rabbitmq-pruebas:
+    image: rabbitmq:4.4-management
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-saga}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?Defina RABBITMQ_PASSWORD en el archivo .env}
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 5s
+      timeout: 10s
+      retries: 24
+      start_period: 10s
+    networks:
+      - red_mensajeria

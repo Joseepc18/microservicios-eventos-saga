@@ -1,6 +1,6 @@
 # Diseño de la arquitectura orientada a eventos
 
-Estado: **en implementación**. Están hechas la infraestructura base (RabbitMQ en Compose, `pagos_db` con `pagos_app` y Spring AMQP en los servicios Java con su indicador de salud desactivado) y la parte de `servicio-pedidos` (cliente gRPC que valida el medio de pago con sus respuestas `422` y `503`, Saga orquestada, topología completa, Outbox, consumo idempotente, reintentos y DLQ). **Faltan** la reserva y liberación por mensajería en `servicio-productos` y `servicio-pagos`. Sin `servicio-pagos`, `POST /pedidos` responde `503` y no se pueden crear pedidos; la validación contra el servicio Go real todavía no está probada. El contrato gRPC está en [`proto/pagos/v1/pagos.proto`](../proto/pagos/v1/pagos.proto).
+Estado: **implementado**. Están hechas la infraestructura base, `servicio-pedidos` (cliente gRPC de validación con `422` y `503`, Saga orquestada, Outbox, consumo idempotente, reintentos y DLQ), `servicio-productos` (reserva y liberación de inventario por mensajería, Outbox con `FOR UPDATE SKIP LOCKED`, consumo idempotente, reintentos, DLQ y retiro de `PATCH /stock*`) y `servicio-pagos` en Go (validación gRPC, cobros por mensajería, Outbox e idempotencia). Solo faltan las pruebas experimentales P01–P10 y los entregables finales. El contrato está en [`proto/pagos/v1/pagos.proto`](../proto/pagos/v1/pagos.proto); [datos, comandos y pruebas de pagos](../servicio-pagos/README.md).
 
 ## 1. Proceso de negocio
 
@@ -87,23 +87,21 @@ Cada transición es condicional (`UPDATE ... WHERE estado = <esperado>`) y se re
 
 La llamada gRPC usa un deadline de 2 s. Ante error o timeout nunca se asume que el medio de pago es válido.
 
-### Validación gRPC: lo que `servicio-pagos` debe respetar
-
-`servicio-pedidos` ya está implementado como cliente con estas condiciones:
+### Validación gRPC entre `servicio-pedidos` y `servicio-pagos`
 
 | Aspecto | Valor |
 |---|---|
-| Nombre del servicio en Compose | `servicio-pagos` |
-| Puerto gRPC | `9090`, dentro de la red de Compose (no hace falta publicarlo en el host) |
+| Nombre del servicio en Compose | `servicio-pagos` (sin Eureka) |
+| Puerto gRPC | `9090` interno (`servicio-pagos:9090`, publicado en el host con `PAGOS_GRPC_PORT`) |
 | Transporte | HTTP/2 sin TLS |
-| Redes | `red_mensajeria` y `red_datos` (`servicio-pedidos` está en las dos) |
+| Redes | `red_mensajeria` y `red_datos` (`servicio-pedidos` está en ambas) |
 | Método | `pagos.v1.ValidacionPagos/ValidarMedioPago` |
-| Rechazo de negocio | Respuesta correcta (estado `OK`) con `valido=false` y su `motivo` |
-| Fallo (por ejemplo, la base no responde) | Estado gRPC de error; nunca `valido=true` |
-| Tiempo de respuesta | Menos de 2 s, que es el deadline del cliente |
-| `correlation_id` | UUID del pedido en texto; debe aparecer en los logs |
+| Rechazo de negocio | Estado gRPC `OK` con `valido=false` y su `motivo` (`422` en HTTP) |
+| Fallo (por ejemplo, la base no responde) | Estado gRPC de error; nunca `valido=true` (`503` en HTTP) |
+| Tiempo de respuesta | Deadline del cliente de 2 s; consulta al primario en pagos con timeout de 1 s (respeta deadlines menores) |
+| `correlation_id` | UUID del pedido en texto; aparece en los logs de ambos servicios |
 
-Un rechazo se traduce a `422`; cualquier error gRPC, a `503`. La dirección se puede cambiar con la variable `PAGOS_GRPC_DIRECCION` de `servicio-pedidos` (por defecto `servicio-pagos:9090`). Pedidos no declara `depends_on` hacia `servicio-pagos`: arranca y atiende consultas aunque esté caído.
+La dirección se puede cambiar con la variable `PAGOS_GRPC_DIRECCION` de `servicio-pedidos` (por defecto `servicio-pagos:9090`). Pedidos no declara `depends_on` hacia `servicio-pagos`: arranca y atiende consultas aunque esté detenido.
 
 ## 4. Mensajería
 

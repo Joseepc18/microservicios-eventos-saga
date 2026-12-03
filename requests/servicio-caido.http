@@ -32,8 +32,13 @@ Content-Type: application/json
 GET {{gateway}}/api/productos
 
 # ------------------------------------------------------------------ servicio-pagos
-# Con servicio-productos disponible pero sin servicio-pagos (hoy no existe; cuando exista:
-# `docker compose stop servicio-pagos`), no se puede validar el medio de pago.
+# Precondición (con servicio-productos disponible):
+#
+#   docker compose stop servicio-pagos
+#
+# Al terminar, restaurar el servicio (servicio-pedidos se reconecta sin reiniciarse):
+#
+#   docker compose start servicio-pagos
 
 ### Crear un pedido sin servicio-pagos: "El servicio de pagos no está disponible" y no se guarda nada
 # Esperado: 503
