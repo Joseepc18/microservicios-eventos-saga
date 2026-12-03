@@ -6,7 +6,7 @@ Reto para evolucionar un sistema de microservicios hacia una arquitectura orient
 
 El punto de partida es un sistema de microservicios en Spring Boot con descubrimiento dinámico (Eureka), un único punto de entrada con balanceo de carga (Spring Cloud Gateway) y una capa PostgreSQL con un nodo primario y dos réplicas de lectura. Todo se levanta con Docker Compose.
 
-> **Estado:** está implementada toda la arquitectura del reto: infraestructura (RabbitMQ, `pagos_db`, Spring AMQP), **`servicio-pedidos`** (validación gRPC del medio de pago, Saga orquestada, Transactional Outbox y consumo idempotente), **`servicio-productos`** (reserva y liberación de inventario por mensajería) y **`servicio-pagos`** en Go (validación gRPC y cobros por mensajería, Outbox e idempotencia). Un pedido nuevo valida el medio de pago por gRPC y recorre automáticamente toda la Saga (reserva, cobro y compensación). Solo faltan los scripts y evidencias de P01–P10 (#8–#10) y los entregables finales (#12). El sistema base se construyó en la [actividad anterior](actividad-anterior/README.md) y el diseño de la evolución está en [docs/diseno-eventos.md](docs/diseno-eventos.md).
+> **Estado:** está implementada toda la arquitectura del reto: infraestructura (RabbitMQ, `pagos_db`, Spring AMQP), **`servicio-pedidos`** (validación gRPC del medio de pago, Saga orquestada, Transactional Outbox y consumo idempotente), **`servicio-productos`** (reserva y liberación de inventario por mensajería) y **`servicio-pagos`** en Go (validación gRPC y cobros por mensajería, Outbox e idempotencia). Un pedido nuevo valida el medio de pago por gRPC y recorre automáticamente toda la Saga (reserva, cobro y compensación). Solo faltan las pruebas restantes (P02–P07, P09–P10 en #9 y #10) y los entregables finales (#12). El sistema base se construyó en la [actividad anterior](actividad-anterior/README.md) y el diseño de la evolución está en [docs/diseno-eventos.md](docs/diseno-eventos.md).
 
 ## Equipo
 
@@ -113,9 +113,9 @@ Dentro de la red de Compose cada contenedor usa su puerto interno (el mismo núm
 .
 ├── actividad-anterior/  Plan, informe, evidencias y scripts P01-P08 de la actividad anterior
 ├── database/            Scripts de inicialización del primario y de las réplicas
-├── docs/                Arquitectura, diagramas, API y material de referencia
+├── docs/                Arquitectura, diagramas, API, evidencias (evidencias/) y material de referencia
 ├── requests/            Colección de solicitudes HTTP (.http)
-├── scripts/             Funciones comunes de los scripts de pruebas (lib/)
+├── scripts/             Scripts de pruebas experimentales y funciones comunes (lib/)
 ├── persistence-routing/ Librería compartida de enrutamiento de lecturas y escrituras
 ├── proto/               Contrato gRPC con servicio-pagos (genera el cliente Java y el servidor Go)
 ├── discovery-server/    Eureka Server
@@ -353,7 +353,20 @@ docker build -f discovery-server/Dockerfile -t discovery-server .
 
 ### Pruebas experimentales P01-P10
 
-Las pruebas P01-P10 de este reto **todavía no están implementadas** (issues #8, #9 y #10). Cada una tendrá su script y su evidencia en `docs/evidencias/`.
+Con el entorno levantado (`docker compose up -d --build --wait`), desde Bash (en Windows, Git Bash):
+
+| Prueba | Script | Evidencia | Estado |
+|---|---|---|---|
+| P01 · Flujo exitoso | [`scripts/p01-flujo-exitoso.sh`](scripts/p01-flujo-exitoso.sh) | [`docs/evidencias/P01/`](docs/evidencias/P01/README.md) | Implementada |
+| P08 · Caída del broker (Outbox) | [`scripts/p08-broker-caido.sh`](scripts/p08-broker-caido.sh) | [`docs/evidencias/P08/`](docs/evidencias/P08/README.md) | Implementada |
+| P02–P07, P09–P10 | — | — | Pendiente (issues #9 y #10) |
+
+```bash
+./scripts/p01-flujo-exitoso.sh
+./scripts/p08-broker-caido.sh
+```
+
+Cada script guarda su salida real (`salida.txt`) y los logs correlacionados (`logs-saga.txt`) en `docs/evidencias/<prueba>/`, y devuelve código distinto de cero si alguna verificación falla.
 
 Las pruebas P01-P08 de la actividad anterior, con sus scripts, evidencias e informe, están en [actividad-anterior/](actividad-anterior/README.md). Usan otra numeración y no corresponden a las de este reto. Sus scripts describen el sistema de entonces y no están verificados contra el actual: un pedido ya no queda confirmado al crearlo ni descuenta stock.
 
@@ -464,6 +477,7 @@ También es necesario si el entorno se creó antes de este esquema de bases y ro
 | Colección de solicitudes | [requests/](requests/README.md) |
 | Librería de persistencia | [persistence-routing/README.md](persistence-routing/README.md) |
 | Servicio Go, datos de ejemplo, invocación gRPC y pruebas | [servicio-pagos/README.md](servicio-pagos/README.md) |
+| Evidencias de pruebas P01 y P08 | [docs/evidencias/P01/](docs/evidencias/P01/README.md) y [docs/evidencias/P08/](docs/evidencias/P08/README.md) |
 | Material de referencia | [Pruebas de replicación PostgreSQL](docs/referencia/pg-pruebas-replicacion.md) y [Replicación y sincronización en PostgreSQL](docs/referencia/replicacion-y-sincronizacion.md) |
 | Actividad anterior (plan, informe P01-P08, evidencias y scripts) | [actividad-anterior/](actividad-anterior/README.md) |
 | PDF, video y participación | Pendiente (issue #12) |

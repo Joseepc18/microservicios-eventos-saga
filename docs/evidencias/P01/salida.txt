@@ -1,0 +1,142 @@
+# P01 · Flujo exitoso completo de la Saga
+# Ejecutado: 2026-12-03 22:32:30 UTC
+
+## 1. Precondiciones y estado inicial
+
+$ docker compose ps --format 'table {{.Service}}\t{{.Status}}'
+SERVICE                STATUS
+api-gateway            Up 42 seconds (healthy)
+discovery-server       Up 54 seconds (healthy)
+primary                Up 54 seconds (healthy)
+rabbitmq               Up 54 seconds (healthy)
+replica1               Up 49 seconds (healthy)
+replica2               Up 48 seconds (healthy)
+servicio-pagos         Up 48 seconds (healthy)
+servicio-pedidos       Up 43 seconds (healthy)
+servicio-productos-1   Up 43 seconds (healthy)
+servicio-productos-2   Up 42 seconds (healthy)
+POST /api/productos -> 201 0.156423s, productoId=6
+Estado inicial: productoId=6 stock=100000 | medio=mp-demo-1 saldo_centavos=5000000
+
+## 2. Crear pedido (POST /api/pedidos)
+
+22:32:36 POST /api/pedidos [p01-crear-pedido] -> 202 0.602404s
+{"id":1,"productoId":6,"cantidad":2,"total":20.00,"medioPagoId":"mp-demo-1","estado":"PENDIENTE","motivo":null,"correlationId":"31db0deb-9293-4f2c-8695-ff9167d56b03","fecha":"2026-12-03T22:32:36.113063369Z"}
+[OK] Código HTTP inicial de POST /api/pedidos: 202
+[OK] Estado inicial devuelto en la respuesta 202: PENDIENTE
+
+## 3. Esperar estado final CONFIRMADO (lectura crítica)
+
+22:32:39 GET /api/pedidos/1?consistencia=fuerte -> 200
+{"id":1,"productoId":6,"cantidad":2,"total":20.00,"medioPagoId":"mp-demo-1","estado":"CONFIRMADO","motivo":null,"correlationId":"31db0deb-9293-4f2c-8695-ff9167d56b03","fecha":"2026-12-03T22:32:36.113063Z","historial":[{"estadoAnterior":null,"estado":"PENDIENTE","motivo":null,"fecha":"2026-12-03T22:32:36.465247Z"},{"estadoAnterior":"PENDIENTE","estado":"INVENTARIO_RESERVADO","motivo":null,"fecha":"2026-12-03T22:32:38.029878Z"},{"estadoAnterior":"INVENTARIO_RESERVADO","estado":"CONFIRMADO","motivo":null,"fecha":"2026-12-03T22:32:38.814816Z"}]}
+[OK] Estado final en GET /api/pedidos/{id}?consistencia=fuerte: CONFIRMADO
+
+## 4. Transiciones registradas en pedidos_db
+
+$ [primary/pedidos_db] SELECT id, pedido_id, estado_anterior, estado, motivo, fecha FROM pedido_transicion WHERE pedido_id = 1 ORDER BY id
+ id | pedido_id |   estado_anterior    |        estado        | motivo |             fecha             
+----+-----------+----------------------+----------------------+--------+-------------------------------
+  1 |         1 |                      | PENDIENTE            |        | 2026-12-03 22:32:36.465247+00
+  2 |         1 | PENDIENTE            | INVENTARIO_RESERVADO |        | 2026-12-03 22:32:38.029878+00
+  3 |         1 | INVENTARIO_RESERVADO | CONFIRMADO           |        | 2026-12-03 22:32:38.814816+00
+(3 rows)
+
+[OK] Secuencia de transiciones del pedido: ->PENDIENTE|PENDIENTE->INVENTARIO_RESERVADO|INVENTARIO_RESERVADO->CONFIRMADO
+
+## 5. Eventos y Transactional Outbox en las tres bases
+
+$ [primary/pedidos_db] SELECT id, tipo, event_id, (enviado_en IS NOT NULL) AS enviado FROM outbox WHERE correlation_id = '31db0deb-9293-4f2c-8695-ff9167d56b03' ORDER BY id
+ id |            tipo             |               event_id               | enviado 
+----+-----------------------------+--------------------------------------+---------
+  1 | inventario.comando.reservar | ec0cea36-7035-48ce-824b-d826ff16b311 | t
+  2 | pago.comando.procesar       | 075662a0-06ce-429a-919e-18480a48145b | t
+(2 rows)
+
+$ [primary/pedidos_db] SELECT tipo, event_id, procesado_en FROM mensaje_procesado WHERE correlation_id = '31db0deb-9293-4f2c-8695-ff9167d56b03' ORDER BY procesado_en
+            tipo             |               event_id               |         procesado_en          
+-----------------------------+--------------------------------------+-------------------------------
+ inventario.evento.reservado | dcc67931-8979-40ae-b08b-8f3e6da34a9c | 2026-12-03 22:32:38.008612+00
+ pago.evento.aprobado        | 3f58a6f9-b092-4393-b31b-e06558ffae4d | 2026-12-03 22:32:38.808814+00
+(2 rows)
+
+$ [primary/productos_db] SELECT id, tipo, event_id, (enviado_en IS NOT NULL) AS enviado FROM outbox WHERE correlation_id = '31db0deb-9293-4f2c-8695-ff9167d56b03' ORDER BY id
+ id |            tipo             |               event_id               | enviado 
+----+-----------------------------+--------------------------------------+---------
+  1 | inventario.evento.reservado | dcc67931-8979-40ae-b08b-8f3e6da34a9c | t
+(1 row)
+
+$ [primary/productos_db] SELECT tipo, event_id, procesado_en FROM mensaje_procesado WHERE correlation_id = '31db0deb-9293-4f2c-8695-ff9167d56b03' ORDER BY procesado_en
+            tipo             |               event_id               |         procesado_en         
+-----------------------------+--------------------------------------+------------------------------
+ inventario.comando.reservar | ec0cea36-7035-48ce-824b-d826ff16b311 | 2026-12-03 22:32:37.13162+00
+(1 row)
+
+$ [primary/pagos_db] SELECT id, tipo, event_id, (enviado_en IS NOT NULL) AS enviado FROM outbox WHERE correlation_id = '31db0deb-9293-4f2c-8695-ff9167d56b03' ORDER BY id
+ id |         tipo         |               event_id               | enviado 
+----+----------------------+--------------------------------------+---------
+  1 | pago.evento.aprobado | 3f58a6f9-b092-4393-b31b-e06558ffae4d | t
+(1 row)
+
+$ [primary/pagos_db] SELECT tipo, event_id, procesado_en FROM mensaje_procesado WHERE correlation_id = '31db0deb-9293-4f2c-8695-ff9167d56b03' ORDER BY procesado_en
+         tipo          |               event_id               |         procesado_en          
+-----------------------+--------------------------------------+-------------------------------
+ pago.comando.procesar | 075662a0-06ce-429a-919e-18480a48145b | 2026-12-03 22:32:38.127859+00
+(1 row)
+
+[OK] Outbox enviado en pedidos_db: inventario.comando.reservar|pago.comando.procesar
+[OK] Eventos procesados en pedidos_db: inventario.evento.reservado|pago.evento.aprobado
+[OK] Outbox enviado en productos_db: inventario.evento.reservado
+[OK] Comandos procesados en productos_db: inventario.comando.reservar
+[OK] Outbox enviado en pagos_db: pago.evento.aprobado
+[OK] Comandos procesados en pagos_db: pago.comando.procesar
+
+## 6. Efecto persistido (pedido, stock y saldo)
+
+$ [primary/pedidos_db] SELECT id, producto_id, cantidad, total, medio_pago_id, estado, motivo FROM pedido WHERE id = 1
+ id | producto_id | cantidad | total | medio_pago_id |   estado   | motivo 
+----+-------------+----------+-------+---------------+------------+--------
+  1 |           6 |        2 | 20.00 | mp-demo-1     | CONFIRMADO | 
+(1 row)
+
+$ [primary/productos_db] SELECT id, nombre, stock FROM producto WHERE id = 6
+ id |         nombre         | stock 
+----+------------------------+-------
+  6 | Producto de prueba p01 | 99998
+(1 row)
+
+$ [primary/productos_db] SELECT id, pedido_id, producto_id, cantidad, estado FROM reserva_inventario WHERE pedido_id = 1
+ id | pedido_id | producto_id | cantidad |  estado   
+----+-----------+-------------+----------+-----------
+  1 |         1 |           6 |        2 | RESERVADA
+(1 row)
+
+$ [primary/pagos_db] SELECT id, activo, limite_centavos, saldo_centavos FROM medio_pago WHERE id = 'mp-demo-1'
+    id     | activo | limite_centavos | saldo_centavos 
+-----------+--------+-----------------+----------------
+ mp-demo-1 | t      |         1000000 |        4998000
+(1 row)
+
+$ [primary/pagos_db] SELECT id, pedido_id, medio_pago_id, monto_centavos, estado, motivo FROM cobro WHERE pedido_id = 1
+ id | pedido_id | medio_pago_id | monto_centavos |  estado  | motivo 
+----+-----------+---------------+----------------+----------+--------
+  1 |         1 | mp-demo-1     |           2000 | APROBADO | 
+(1 row)
+
+[OK] Stock descontado en productos_db: 99998
+[OK] Reserva registrada en productos_db: RESERVADA:2
+[OK] Saldo descontado en pagos_db: 4998000
+[OK] Cobro aprobado en pagos_db: APROBADO:2000
+
+## 7. Logs correlacionados por correlationId
+
+Logs de la Saga guardados en docs/evidencias/P01/logs-saga.txt (17 líneas)
+[OK] Log de validación gRPC en servicio-pedidos: si
+[OK] Log de reserva en servicio-productos: si
+[OK] Log de validación gRPC en servicio-pagos: si
+[OK] Log de cobro confirmado en servicio-pagos: si
+
+## Resultado
+
+Esperado: POST 202 PENDIENTE, transiciones PENDIENTE -> INVENTARIO_RESERVADO -> CONFIRMADO, todos los mensajes enviados/procesados y stock/saldo descontados una sola vez.
+Obtenido: pedidoId=1 estado=CONFIRMADO transiciones=->PENDIENTE|PENDIENTE->INVENTARIO_RESERVADO|INVENTARIO_RESERVADO->CONFIRMADO stock=100000->99998 saldo_centavos=5000000->4998000 fallos=0
+Conclusión: P01 OK

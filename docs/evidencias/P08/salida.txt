@@ -1,0 +1,124 @@
+# P08 · Caída del broker y recuperación con Transactional Outbox
+# Ejecutado: 2026-12-03 22:32:51 UTC
+
+## 1. Precondiciones y marcas de arranque de los servicios
+
+POST /api/productos -> 201 0.017633s, productoId=7
+Estado inicial: productoId=7 stock=100000 | medio=mp-demo-1 saldo_centavos=4998000
+StartedAt inicial: pedidos=2026-12-03T22:31:49.86143867Z | pagos=2026-12-03T22:31:44.948101899Z
+
+## 2. Detener solo RabbitMQ (docker compose stop rabbitmq)
+
+22:32:58 docker compose stop rabbitmq
+ Container rev-issue-8-rabbitmq-1 Stopping 
+ Container rev-issue-8-rabbitmq-1 Stopped 
+$ docker compose ps -a --format 'table {{.Service}}\t{{.Status}}'
+SERVICE                STATUS
+api-gateway            Up About a minute (healthy)
+discovery-server       Up About a minute (healthy)
+primary                Up About a minute (healthy)
+rabbitmq               Exited (0) 2 seconds ago
+replica1               Up About a minute (healthy)
+replica2               Up About a minute (healthy)
+servicio-pagos         Up About a minute (healthy)
+servicio-pedidos       Up About a minute (healthy)
+servicio-productos-1   Up About a minute (healthy)
+servicio-productos-2   Up About a minute (healthy)
+[OK] RabbitMQ detenido: exited
+22:33:02 GET /actuator/health (Gateway) -> 200 0.006926s
+[OK] Gateway saludable con RabbitMQ detenido: 200
+[OK] servicio-pagos gRPC saludable sin RabbitMQ: SERVING
+
+## 3. Crear pedido con RabbitMQ detenido
+
+22:33:03 POST /api/pedidos [p08-crear-con-broker-caido] -> 202 0.060457s
+{"id":2,"productoId":7,"cantidad":2,"total":20.00,"medioPagoId":"mp-demo-1","estado":"PENDIENTE","motivo":null,"correlationId":"1e0c0685-2622-409e-88eb-28d4b0e123a4","fecha":"2026-12-03T22:33:02.894418721Z"}
+[OK] Código HTTP de POST /api/pedidos con broker caído: 202
+[OK] Estado inicial con broker caído: PENDIENTE
+
+## 4. Comprobar outbox pendiente (enviado_en IS NULL) y sin efectos prematuros
+
+$ [primary/pedidos_db] SELECT id, tipo, event_id, creado_en, enviado_en FROM outbox WHERE correlation_id = '1e0c0685-2622-409e-88eb-28d4b0e123a4' ORDER BY id
+ id |            tipo             |               event_id               |           creado_en           | enviado_en 
+----+-----------------------------+--------------------------------------+-------------------------------+------------
+  3 | inventario.comando.reservar | 0dcd2e85-a384-4c01-bf2c-9de65280c495 | 2026-12-03 22:33:02.903097+00 | 
+(1 row)
+
+[OK] Filas pendientes en pedidos_db.outbox con broker caído: 1
+[OK] Tipo del comando pendiente en outbox: inventario.comando.reservar
+[OK] Reservas en productos_db mientras el broker está caído: 0
+[OK] Cobros en pagos_db mientras el broker está caído: 0
+
+## 5. Iniciar RabbitMQ (sin reiniciar ningún servicio) y esperar CONFIRMADO
+
+22:33:08 docker compose start rabbitmq
+ Container rev-issue-8-rabbitmq-1 Starting 
+ Container rev-issue-8-rabbitmq-1 Started 
+22:33:21 Pedido 2 alcanzó CONFIRMADO 13 s después de iniciar rabbitmq
+{"id":2,"productoId":7,"cantidad":2,"total":20.00,"medioPagoId":"mp-demo-1","estado":"CONFIRMADO","motivo":null,"correlationId":"1e0c0685-2622-409e-88eb-28d4b0e123a4","fecha":"2026-12-03T22:33:02.894419Z","historial":[{"estadoAnterior":null,"estado":"PENDIENTE","motivo":null,"fecha":"2026-12-03T22:33:02.901858Z"},{"estadoAnterior":"PENDIENTE","estado":"INVENTARIO_RESERVADO","motivo":null,"fecha":"2026-12-03T22:33:19.298517Z"},{"estadoAnterior":"INVENTARIO_RESERVADO","estado":"CONFIRMADO","motivo":null,"fecha":"2026-12-03T22:33:19.946957Z"}]}
+[OK] Estado final tras recuperar RabbitMQ: CONFIRMADO
+
+## 6. Verificar que ningún servicio se reinició
+
+[OK] api-gateway sin reinicio: 2026-12-03T22:31:50.878673735Z
+[OK] servicio-productos-1 sin reinicio: 2026-12-03T22:31:50.380914515Z
+[OK] servicio-productos-2 sin reinicio: 2026-12-03T22:31:51.230958579Z
+[OK] servicio-pedidos sin reinicio: 2026-12-03T22:31:49.86143867Z
+[OK] servicio-pagos sin reinicio: 2026-12-03T22:31:44.948101899Z
+
+## 7. Comprobar outbox enviado, transiciones y ausencia de efectos duplicados
+
+$ [primary/pedidos_db] SELECT id, tipo, event_id, creado_en, enviado_en FROM outbox WHERE correlation_id = '1e0c0685-2622-409e-88eb-28d4b0e123a4' ORDER BY id
+ id |            tipo             |               event_id               |           creado_en           |          enviado_en           
+----+-----------------------------+--------------------------------------+-------------------------------+-------------------------------
+  3 | inventario.comando.reservar | 0dcd2e85-a384-4c01-bf2c-9de65280c495 | 2026-12-03 22:33:02.903097+00 | 2026-12-03 22:33:14.906104+00
+  4 | pago.comando.procesar       | 8a46f4ff-147e-417a-a18e-e22ba4469ff6 | 2026-12-03 22:33:19.30092+00  | 2026-12-03 22:33:19.930428+00
+(2 rows)
+
+$ [primary/pedidos_db] SELECT id, pedido_id, estado_anterior, estado, motivo, fecha FROM pedido_transicion WHERE pedido_id = 2 ORDER BY id
+ id | pedido_id |   estado_anterior    |        estado        | motivo |             fecha             
+----+-----------+----------------------+----------------------+--------+-------------------------------
+  4 |         2 |                      | PENDIENTE            |        | 2026-12-03 22:33:02.901858+00
+  5 |         2 | PENDIENTE            | INVENTARIO_RESERVADO |        | 2026-12-03 22:33:19.298517+00
+  6 |         2 | INVENTARIO_RESERVADO | CONFIRMADO           |        | 2026-12-03 22:33:19.946957+00
+(3 rows)
+
+$ [primary/pedidos_db] SELECT tipo, event_id, procesado_en FROM mensaje_procesado WHERE correlation_id = '1e0c0685-2622-409e-88eb-28d4b0e123a4' ORDER BY procesado_en
+            tipo             |               event_id               |         procesado_en          
+-----------------------------+--------------------------------------+-------------------------------
+ inventario.evento.reservado | 6d78954e-b4b1-484e-b844-a1c1e350bf14 | 2026-12-03 22:33:19.292316+00
+ pago.evento.aprobado        | f11760b6-1ea2-4e67-8849-e0fe4fa9c193 | 2026-12-03 22:33:19.943246+00
+(2 rows)
+
+$ [primary/productos_db] SELECT id, pedido_id, producto_id, cantidad, estado FROM reserva_inventario WHERE pedido_id = 2
+ id | pedido_id | producto_id | cantidad |  estado   
+----+-----------+-------------+----------+-----------
+  2 |         2 |           7 |        2 | RESERVADA
+(1 row)
+
+$ [primary/pagos_db] SELECT id, pedido_id, medio_pago_id, monto_centavos, estado, motivo FROM cobro WHERE pedido_id = 2
+ id | pedido_id | medio_pago_id | monto_centavos |  estado  | motivo 
+----+-----------+---------------+----------------+----------+--------
+  2 |         2 | mp-demo-1     |           2000 | APROBADO | 
+(1 row)
+
+[OK] Outbox sin pendientes tras recuperación: 0
+[OK] Comandos despachados en pedidos_db.outbox: inventario.comando.reservar|pago.comando.procesar
+[OK] Transiciones exactas sin duplicados: ->PENDIENTE|PENDIENTE->INVENTARIO_RESERVADO|INVENTARIO_RESERVADO->CONFIRMADO
+[OK] Cantidad de reservas en productos_db: 1
+[OK] Stock descontado una sola vez: 99998
+[OK] Cantidad de cobros en pagos_db: 1
+[OK] Saldo descontado una sola vez: 4996000
+[OK] Mensajes procesados en pedidos_db: 2
+[OK] Mensajes procesados en productos_db: 1
+[OK] Mensajes procesados en pagos_db: 1
+
+## 8. Logs correlacionados por correlationId
+
+Logs de la Saga guardados en docs/evidencias/P08/logs-saga.txt (41 líneas)
+
+## Resultado
+
+Esperado: con RabbitMQ detenido POST responde 202 y deja 1 fila en outbox con enviado_en nulo; al iniciar RabbitMQ llega a CONFIRMADO sin reiniciar servicios y sin duplicar reserva ni cobro.
+Obtenido: pedidoId=2 pendientes_caido=1 estado_final=CONFIRMADO reservas=1 cobros=1 stock=100000->99998 saldo_centavos=4998000->4996000 fallos=0
+Conclusión: P08 OK

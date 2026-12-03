@@ -56,6 +56,12 @@ sql() {
     dc exec -T "$nodo" sh -c 'psql -U "$POSTGRES_USER" -d "$1" -X -P pager=off -c "$2"' sh "$base" "$consulta"
 }
 
+# Ejecuta una consulta SQL que devuelve un único valor escalar (sin encabezados ni formato).
+sql_valor() {
+    local nodo=$1 base=$2 consulta=$3
+    dc exec -T "$nodo" sh -c 'psql -U "$POSTGRES_USER" -d "$1" -X -At -c "$2"' sh "$base" "$consulta" | tr -d '\r'
+}
+
 # Solicitud HTTP al Gateway con X-Request-Id. Imprime "código tiempo" y deja el cuerpo en el archivo $CUERPO.
 # Uso: http GET /api/pedidos p05-lectura-1 [json]
 http() {
@@ -73,7 +79,12 @@ http() {
 }
 
 # Primer valor de "id" del cuerpo JSON de la última respuesta.
-id_respuesta() { grep -o '"id":[0-9]*' "$CUERPO" | head -1 | cut -d: -f2; }
+id_respuesta() { grep -o '"id":[0-9]*' "$CUERPO" | head -1 | cut -d: -f2 | tr -d '\r'; }
+
+# Extrae un campo JSON de texto simple (por ejemplo correlationId o estado) del último cuerpo.
+campo_json_texto() {
+    grep -o '"'"$1"'":"[^"]*"' "$CUERPO" | head -1 | sed 's/^"[^"]*":"//; s/"$//' | tr -d '\r'
+}
 
 # Nodo que atendió la solicitud, según el log "DB route" de servicio-pedidos.
 nodo_de() {
@@ -117,9 +128,60 @@ crear_pedido() {
 
 esperar_saludable() {
     local servicio=$1 limite=${2:-120} i=0
-    while [ "$(dc ps --format '{{.Health}}' "$servicio")" != healthy ]; do
+    while [ "$(dc ps --format '{{.Health}}' "$servicio" | tr -d '\r')" != healthy ]; do
         i=$((i + 1))
         [ "$i" -le "$limite" ] || { echo "$servicio no quedó healthy"; return 1; }
         sleep 1
     done
+}
+
+# Espera hasta que el Gateway responda 200 en productos y pedidos (útil tras un arranque en frío).
+esperar_gateway() {
+    local limite=${1:-90} i=0 r1 r2
+    while [ "$i" -lt "$limite" ]; do
+        r1=$(http GET /api/productos "espera-prod-$i")
+        r2=$(http GET /api/pedidos "espera-ped-$i")
+        if [ "${r1%% *}" = 200 ] && [ "${r2%% *}" = 200 ]; then
+            return 0
+        fi
+        i=$((i + 1))
+        sleep 2
+    done
+    echo "El Gateway no respondió 200 en /api/productos y /api/pedidos tras $((limite * 2)) s"
+    return 1
+}
+
+# Consulta GET /api/pedidos/{id}?consistencia=fuerte cada segundo hasta alcanzar el estado esperado.
+esperar_estado_pedido() {
+    local pedido_id=$1 esperado=$2 limite=${3:-30} i=0 r estado=""
+    while [ "$i" -lt "$limite" ]; do
+        i=$((i + 1))
+        r=$(http GET "/api/pedidos/${pedido_id}?consistencia=fuerte" "espera-pedido-${pedido_id}-${i}")
+        if [ "${r%% *}" = 200 ]; then
+            estado=$(campo_json_texto estado)
+            if [ "$estado" = "$esperado" ]; then
+                return 0
+            fi
+            if [ "$estado" = "CONFIRMADO" ] || [ "$estado" = "RECHAZADO" ]; then
+                echo "El pedido $pedido_id terminó en estado final $estado (se esperaba $esperado)"
+                return 1
+            fi
+        fi
+        sleep 1
+    done
+    echo "El pedido $pedido_id no alcanzó el estado $esperado en $limite s (último estado: ${estado:-desconocido})"
+    return 1
+}
+
+# Guarda en $EVID/logs-saga.txt las líneas de logs correlacionadas por correlationId en los tres
+# servicios de negocio, excluyendo las líneas periódicas de enrutamiento (DB route).
+guardar_logs_saga() {
+    local corr=$1 archivo="$EVID/logs-saga.txt" s
+    : > "$archivo"
+    for s in servicio-pedidos servicio-productos-1 servicio-productos-2 servicio-pagos; do
+        echo "=== $s ===" >> "$archivo"
+        dc logs --no-log-prefix "$s" 2>/dev/null \
+            | grep -F "$corr" | grep -v 'DB route=' >> "$archivo" || true
+    done
+    echo "Logs de la Saga guardados en $archivo ($(wc -l < "$archivo" | tr -d ' ') líneas)"
 }
