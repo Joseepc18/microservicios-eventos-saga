@@ -1,0 +1,90 @@
+# P06 · Mensaje no procesable en la DLQ sin bloquear el resto
+# Ejecutado: 2026-12-03 23:50:34 UTC
+
+## 1. Precondiciones y estado inicial de las colas
+
+POST /api/productos -> 201 0.018100s, productoId=9
+$ rabbitmqctl list_queues name messages_ready messages_unacknowledged messages consumers
+pagos.comandos.retry	0	0	0	0
+pedidos.eventos.retry	0	0	0	0
+pagos.comandos.dlq	0	0	0	0
+inventario.comandos.dlq	0	0	0	0
+pedidos.eventos	0	0	0	1
+inventario.comandos	0	0	0	2
+pedidos.eventos.dlq	0	0	0	0
+inventario.comandos.retry	0	0	0	0
+pagos.comandos	0	0	0	1
+Estado inicial: productoId=9 stock=100000 | saldo_centavos=4994000 | dlq_antes=0
+
+## 2. Publicar mensaje mal formado en inventario.comandos
+
+23:50:41 Publicando cuerpo mal formado: {json-mal-formado-p06-20261203235041
+23:50:41 Publish saga.exchange [inventario.comando.reservar] -> 200 0.007092s {"routed":true}
+[OK] Publicación del mensaje mal formado (HTTP 200): 200
+23:50:43 inventario.comandos.dlq pasó de 0 a 1 en 2 s
+
+## 3. Inspeccionar la DLQ y verificar ausencia de reintentos
+
+$ rabbitmqctl list_queues name messages_ready messages_unacknowledged messages consumers
+pagos.comandos.retry	0	0	0	0
+pedidos.eventos.retry	0	0	0	0
+pagos.comandos.dlq	0	0	0	0
+inventario.comandos.dlq	1	0	1	0
+pedidos.eventos	0	0	0	1
+inventario.comandos	0	0	0	2
+pedidos.eventos.dlq	0	0	0	0
+inventario.comandos.retry	0	0	0	0
+pagos.comandos	0	0	0	1
+23:50:47 Inspección de inventario.comandos.dlq (ack_requeue_true) -> 200 0.007665s
+[{"payload_bytes":36,"redelivered":false,"exchange":"saga.dlx","routing_key":"inventario.comandos","message_count":0,"properties":{"delivery_mode":2,"headers":{"x-death":[{"count":1,"exchange":"saga.exchange","queue":"inventario.comandos","reason":"rejected","routing-keys":["inventario.comando.reservar"],"time":1796341841}],"x-first-death-exchange":"saga.exchange","x-first-death-queue":"inventario.comandos","x-first-death-reason":"rejected","x-last-death-exchange":"saga.exchange","x-last-death-queue":"inventario.comandos","x-last-death-reason":"rejected"},"content_type":"application/json"},"payload":"{json-mal-formado-p06-20261203235041","payload_encoding":"string"}]
+[OK] Mensaje descartado incrementó inventario.comandos.dlq en +1: 1
+[OK] Cola principal inventario.comandos vacía tras descarte: 0
+[OK] Cola de reintentos inventario.comandos.retry sin mensajes: 0
+[OK] Payload mal formado presente en inventario.comandos.dlq: si
+[OK] Cabecera x-death con reason=rejected en la DLQ: si
+
+## 4. Procesar un pedido válido posterior (sin bloqueo por la DLQ)
+
+23:50:47 POST /api/pedidos [p06-pedido-valido] -> 202 0.047309s
+{"id":4,"productoId":9,"cantidad":2,"total":20.00,"medioPagoId":"mp-demo-1","estado":"PENDIENTE","motivo":null,"correlationId":"793ca0ae-f780-4958-92b4-0f526a388f5d","fecha":"2026-12-03T23:50:47.461279344Z"}
+[OK] Código HTTP del pedido válido posterior: 202
+23:50:51 GET /api/pedidos/4?consistencia=fuerte -> 200
+{"id":4,"productoId":9,"cantidad":2,"total":20.00,"medioPagoId":"mp-demo-1","estado":"CONFIRMADO","motivo":null,"correlationId":"793ca0ae-f780-4958-92b4-0f526a388f5d","fecha":"2026-12-03T23:50:47.461279Z","historial":[{"estadoAnterior":null,"estado":"PENDIENTE","motivo":null,"fecha":"2026-12-03T23:50:47.468622Z"},{"estadoAnterior":"PENDIENTE","estado":"INVENTARIO_RESERVADO","motivo":null,"fecha":"2026-12-03T23:50:48.986305Z"},{"estadoAnterior":"INVENTARIO_RESERVADO","estado":"CONFIRMADO","motivo":null,"fecha":"2026-12-03T23:50:50.263837Z"}]}
+$ [primary/pedidos_db] SELECT id, pedido_id, estado_anterior, estado, motivo, fecha FROM pedido_transicion WHERE pedido_id = 4 ORDER BY id
+ id | pedido_id |   estado_anterior    |        estado        | motivo |             fecha             
+----+-----------+----------------------+----------------------+--------+-------------------------------
+ 10 |         4 |                      | PENDIENTE            |        | 2026-12-03 23:50:47.468622+00
+ 11 |         4 | PENDIENTE            | INVENTARIO_RESERVADO |        | 2026-12-03 23:50:48.986305+00
+ 12 |         4 | INVENTARIO_RESERVADO | CONFIRMADO           |        | 2026-12-03 23:50:50.263837+00
+(3 rows)
+
+$ [primary/productos_db] SELECT id, pedido_id, producto_id, cantidad, estado FROM reserva_inventario WHERE pedido_id = 4
+ id | pedido_id | producto_id | cantidad |  estado   
+----+-----------+-------------+----------+-----------
+  4 |         4 |           9 |        2 | RESERVADA
+(1 row)
+
+$ [primary/pagos_db] SELECT id, pedido_id, medio_pago_id, monto_centavos, estado, motivo FROM cobro WHERE pedido_id = 4
+ id | pedido_id | medio_pago_id | monto_centavos |  estado  | motivo 
+----+-----------+---------------+----------------+----------+--------
+  4 |         4 | mp-demo-1     |           2000 | APROBADO | 
+(1 row)
+
+[OK] Pedido válido posterior alcanzó CONFIRMADO: CONFIRMADO
+[OK] Transiciones del pedido posterior: ->PENDIENTE|PENDIENTE->INVENTARIO_RESERVADO|INVENTARIO_RESERVADO->CONFIRMADO
+[OK] Stock descontado correctamente: 99998
+[OK] Reserva creada correctamente: RESERVADA:2
+[OK] Saldo descontado correctamente: 4992000
+[OK] Cobro aprobado correctamente: APROBADO:2000
+[OK] Mensaje mal formado conservado en inventario.comandos.dlq: 1
+
+## 5. Logs del descarte a DLQ y del pedido válido posterior
+
+Logs de la Saga guardados en docs/evidencias/P06/logs-saga.txt (17 líneas)
+[OK] Log de descarte inmediato a DLQ en servicio-productos: si
+
+## Resultado
+
+Esperado: el mensaje mal formado va directo a inventario.comandos.dlq sin pasar por retry, y un pedido válido posterior se completa normalmente hasta CONFIRMADO.
+Obtenido: dlq=0->1 retry=0 pedidoPosterior=4 estado=CONFIRMADO stock=100000->99998 saldo_centavos=4994000->4992000 fallos=0
+Conclusión: P06 OK

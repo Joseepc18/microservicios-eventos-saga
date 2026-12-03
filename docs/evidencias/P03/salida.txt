@@ -1,0 +1,112 @@
+# P03 · Consumidor encendido y convergencia al estado esperado
+# Ejecutado: 2026-12-03 23:48:07 UTC
+
+## 1. Precondiciones y estado inicial
+
+POST /api/productos -> 201 0.293294s, productoId=7
+Estado inicial: productoId=7 stock=100000 | medio=mp-demo-1 saldo_centavos=4998000
+
+## 2. Preparar mensaje pendiente con el consumidor de inventario apagado
+
+23:48:13 Apagando consumidores de servicio-productos (auto-startup=false)
+ Container microservicios-eventos-saga-servicio-productos-2-1 Recreate 
+ Container microservicios-eventos-saga-servicio-productos-1-1 Recreate 
+ Container microservicios-eventos-saga-servicio-productos-1-1 Recreated 
+ Container microservicios-eventos-saga-servicio-productos-2-1 Recreated 
+ Container microservicios-eventos-saga-servicio-productos-2-1 Starting 
+ Container microservicios-eventos-saga-servicio-productos-1-1 Starting 
+ Container microservicios-eventos-saga-servicio-productos-2-1 Started 
+ Container microservicios-eventos-saga-servicio-productos-1-1 Started 
+23:48:56 POST /api/pedidos [p03-crear-pedido] -> 202 0.079939s
+{"id":2,"productoId":7,"cantidad":2,"total":20.00,"medioPagoId":"mp-demo-1","estado":"PENDIENTE","motivo":null,"correlationId":"ce392535-ec8f-43ea-b9ac-534a370e43ea","fecha":"2026-12-03T23:48:56.378560045Z"}
+[OK] Código HTTP de POST /api/pedidos: 202
+[OK] Estado inicial del pedido: PENDIENTE
+$ rabbitmqctl list_queues name messages_ready messages_unacknowledged messages consumers
+pagos.comandos.retry	0	0	0	0
+pedidos.eventos.retry	0	0	0	0
+pagos.comandos.dlq	0	0	0	0
+inventario.comandos.dlq	0	0	0	0
+pedidos.eventos	0	0	0	1
+inventario.comandos	1	0	1	0
+pedidos.eventos.dlq	0	0	0	0
+inventario.comandos.retry	0	0	0	0
+pagos.comandos	0	0	0	1
+[OK] Consumidores antes de recuperar: 0
+[OK] Mensaje acumulado en inventario.comandos antes de recuperar: 1
+
+## 3. Encender el consumidor de servicio-productos y esperar convergencia
+
+23:49:04 Encendiendo consumidores de servicio-productos (auto-startup=true)
+ Container microservicios-eventos-saga-servicio-productos-1-1 Recreate 
+ Container microservicios-eventos-saga-servicio-productos-2-1 Recreate 
+ Container microservicios-eventos-saga-servicio-productos-2-1 Recreated 
+ Container microservicios-eventos-saga-servicio-productos-1-1 Recreated 
+ Container microservicios-eventos-saga-servicio-productos-2-1 Starting 
+ Container microservicios-eventos-saga-servicio-productos-1-1 Starting 
+ Container microservicios-eventos-saga-servicio-productos-2-1 Started 
+ Container microservicios-eventos-saga-servicio-productos-1-1 Started 
+23:49:43 Pedido 2 convergió a CONFIRMADO 39 s después de iniciar la recuperación
+{"id":2,"productoId":7,"cantidad":2,"total":20.00,"medioPagoId":"mp-demo-1","estado":"CONFIRMADO","motivo":null,"correlationId":"ce392535-ec8f-43ea-b9ac-534a370e43ea","fecha":"2026-12-03T23:48:56.378560Z","historial":[{"estadoAnterior":null,"estado":"PENDIENTE","motivo":null,"fecha":"2026-12-03T23:48:56.392718Z"},{"estadoAnterior":"PENDIENTE","estado":"INVENTARIO_RESERVADO","motivo":null,"fecha":"2026-12-03T23:49:30.634260Z"},{"estadoAnterior":"INVENTARIO_RESERVADO","estado":"CONFIRMADO","motivo":null,"fecha":"2026-12-03T23:49:32.126756Z"}]}
+[OK] Estado final tras encender el consumidor: CONFIRMADO
+
+## 4. Comprobar cola drenada, transiciones y efecto persistido
+
+$ rabbitmqctl list_queues name messages_ready messages_unacknowledged messages consumers
+pagos.comandos.retry	0	0	0	0
+pedidos.eventos.retry	0	0	0	0
+pagos.comandos.dlq	0	0	0	0
+inventario.comandos.dlq	0	0	0	0
+pedidos.eventos	0	0	0	1
+inventario.comandos	0	0	0	2
+pedidos.eventos.dlq	0	0	0	0
+inventario.comandos.retry	0	0	0	0
+pagos.comandos	0	0	0	1
+$ [primary/pedidos_db] SELECT id, pedido_id, estado_anterior, estado, motivo, fecha FROM pedido_transicion WHERE pedido_id = 2 ORDER BY id
+ id | pedido_id |   estado_anterior    |        estado        | motivo |             fecha             
+----+-----------+----------------------+----------------------+--------+-------------------------------
+  4 |         2 |                      | PENDIENTE            |        | 2026-12-03 23:48:56.392718+00
+  5 |         2 | PENDIENTE            | INVENTARIO_RESERVADO |        | 2026-12-03 23:49:30.63426+00
+  6 |         2 | INVENTARIO_RESERVADO | CONFIRMADO           |        | 2026-12-03 23:49:32.126756+00
+(3 rows)
+
+$ [primary/pedidos_db] SELECT id, tipo, event_id, (enviado_en IS NOT NULL) AS enviado FROM outbox WHERE correlation_id = 'ce392535-ec8f-43ea-b9ac-534a370e43ea' ORDER BY id
+ id |            tipo             |               event_id               | enviado 
+----+-----------------------------+--------------------------------------+---------
+  3 | inventario.comando.reservar | 8f672d86-fa91-4f69-8554-bae89f2d0f78 | t
+  4 | pago.comando.procesar       | fd7995fa-1eac-4bbb-9358-07a4fcd1dfee | t
+(2 rows)
+
+$ [primary/productos_db] SELECT id, pedido_id, producto_id, cantidad, estado FROM reserva_inventario WHERE pedido_id = 2
+ id | pedido_id | producto_id | cantidad |  estado   
+----+-----------+-------------+----------+-----------
+  2 |         2 |           7 |        2 | RESERVADA
+(1 row)
+
+$ [primary/pagos_db] SELECT id, pedido_id, medio_pago_id, monto_centavos, estado, motivo FROM cobro WHERE pedido_id = 2
+ id | pedido_id | medio_pago_id | monto_centavos |  estado  | motivo 
+----+-----------+---------------+----------------+----------+--------
+  2 |         2 | mp-demo-1     |           2000 | APROBADO | 
+(1 row)
+
+[OK] Consumidores activos tras recuperación: 2
+[OK] Cola inventario.comandos drenada (messages_ready=0): 0
+[OK] Secuencia exacta de transiciones: ->PENDIENTE|PENDIENTE->INVENTARIO_RESERVADO|INVENTARIO_RESERVADO->CONFIRMADO
+[OK] Stock descontado una sola vez: 99998
+[OK] Reserva registrada en productos_db: RESERVADA:2
+[OK] Saldo descontado una sola vez: 4996000
+[OK] Cobro aprobado en pagos_db: APROBADO:2000
+[OK] Mensajes procesados en pedidos_db: 2
+[OK] Mensajes procesados en productos_db: 1
+[OK] Mensajes procesados en pagos_db: 1
+
+## 5. Logs correlacionados por correlationId
+
+Logs de la Saga guardados en docs/evidencias/P03/logs-saga.txt (17 líneas)
+[OK] Log de reserva en servicio-productos tras encender consumidor: si
+[OK] Log de cobro confirmado en servicio-pagos: si
+
+## Resultado
+
+Esperado: tras encender el consumidor de servicio-productos (auto-startup=true), el mensaje pendiente en inventario.comandos se drena y el pedido converge a CONFIRMADO sin pérdida ni duplicados.
+Obtenido: pedidoId=2 ready=1->0 consumers=0->2 estado=CONFIRMADO stock=100000->99998 saldo_centavos=4998000->4996000 fallos=0
+Conclusión: P03 OK

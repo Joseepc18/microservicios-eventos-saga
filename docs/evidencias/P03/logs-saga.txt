@@ -1,0 +1,17 @@
+=== servicio-pedidos ===
+2026-12-03T23:48:56.387Z  INFO [p03-crear-pedido] [correlationId=ce392535-ec8f-43ea-b9ac-534a370e43ea] 1 --- [servicio-pedidos] [nio-8083-exec-2] e.e.u.d.s.cliente.PagosClient            : Medio de pago validado por servicio-pagos: montoCentavos=2000
+2026-12-03T23:48:56.396Z  INFO [p03-crear-pedido] [correlationId=ce392535-ec8f-43ea-b9ac-534a370e43ea] 1 --- [servicio-pedidos] [nio-8083-exec-2] e.e.u.d.s.saga.SagaPedidos               : Pedido 2 creado: productoId=7 cantidad=2 total=20.00
+2026-12-03T23:48:56.945Z  INFO [] [correlationId=ce392535-ec8f-43ea-b9ac-534a370e43ea eventId=8f672d86-fa91-4f69-8554-bae89f2d0f78] 1 --- [servicio-pedidos] [   scheduling-1] e.e.u.d.s.mensajeria.DespachadorOutbox   : Outbox: publicado tipo=inventario.comando.reservar
+2026-12-03T23:49:30.643Z  INFO [] [correlationId=ce392535-ec8f-43ea-b9ac-534a370e43ea eventId=05efe47d-7910-4efd-b290-e48c72105dc0] 1 --- [servicio-pedidos] [ntContainer#0-1] e.e.u.d.s.saga.SagaPedidos               : Pedido 2: PENDIENTE -> INVENTARIO_RESERVADO
+2026-12-03T23:49:30.649Z  INFO [] [correlationId=ce392535-ec8f-43ea-b9ac-534a370e43ea eventId=05efe47d-7910-4efd-b290-e48c72105dc0] 1 --- [servicio-pedidos] [ntContainer#0-1] e.e.u.d.s.mensajeria.AtencionEntregas    : Mensaje procesado tipo=inventario.evento.reservado
+2026-12-03T23:49:31.172Z  INFO [] [correlationId=ce392535-ec8f-43ea-b9ac-534a370e43ea eventId=fd7995fa-1eac-4bbb-9358-07a4fcd1dfee] 1 --- [servicio-pedidos] [   scheduling-1] e.e.u.d.s.mensajeria.DespachadorOutbox   : Outbox: publicado tipo=pago.comando.procesar
+2026-12-03T23:49:32.130Z  INFO [] [correlationId=ce392535-ec8f-43ea-b9ac-534a370e43ea eventId=d354e098-169f-42d9-8735-f8a1b0e7de81] 1 --- [servicio-pedidos] [ntContainer#0-1] e.e.u.d.s.saga.SagaPedidos               : Pedido 2: INVENTARIO_RESERVADO -> CONFIRMADO
+2026-12-03T23:49:32.133Z  INFO [] [correlationId=ce392535-ec8f-43ea-b9ac-534a370e43ea eventId=d354e098-169f-42d9-8735-f8a1b0e7de81] 1 --- [servicio-pedidos] [ntContainer#0-1] e.e.u.d.s.mensajeria.AtencionEntregas    : Mensaje procesado tipo=pago.evento.aprobado
+=== servicio-productos-1 ===
+2026-12-03T23:49:30.320Z  INFO [] [correlationId=ce392535-ec8f-43ea-b9ac-534a370e43ea eventId=8f672d86-fa91-4f69-8554-bae89f2d0f78] 1 --- [servicio-productos] [ntContainer#0-1] e.e.u.d.s.saga.SagaInventario            : Pedido 2: reservadas 2 unidades del producto 7
+2026-12-03T23:49:30.324Z  INFO [] [correlationId=ce392535-ec8f-43ea-b9ac-534a370e43ea eventId=8f672d86-fa91-4f69-8554-bae89f2d0f78] 1 --- [servicio-productos] [ntContainer#0-1] e.e.u.d.s.mensajeria.AtencionEntregas    : Mensaje procesado tipo=inventario.comando.reservar
+=== servicio-productos-2 ===
+2026-12-03T23:49:30.625Z  INFO [] [correlationId=ce392535-ec8f-43ea-b9ac-534a370e43ea eventId=05efe47d-7910-4efd-b290-e48c72105dc0] 1 --- [servicio-productos] [   scheduling-1] e.e.u.d.s.mensajeria.DespachadorOutbox   : Outbox: publicado tipo=inventario.evento.reservado
+=== servicio-pagos ===
+{"time":"2026-12-03T23:48:56.386221481Z","level":"INFO","msg":"Medio de pago validado","correlationId":"ce392535-ec8f-43ea-b9ac-534a370e43ea","medioPagoId":"mp-demo-1","montoCentavos":2000,"valido":true,"motivo":"MOTIVO_RECHAZO_NO_ESPECIFICADO"}
+{"time":"2026-12-03T23:49:31.175846849Z","level":"INFO","msg":"Comando de cobro confirmado","eventId":"fd7995fa-1eac-4bbb-9358-07a4fcd1dfee","correlationId":"ce392535-ec8f-43ea-b9ac-534a370e43ea","pedidoId":2}
