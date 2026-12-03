@@ -17,9 +17,12 @@ import java.math.BigDecimal;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -34,6 +37,7 @@ import org.springframework.test.web.servlet.ResultActions;
  */
 @SpringBootTest
 @AutoConfigureMockMvc
+@ExtendWith(OutputCaptureExtension.class)
 class ValidacionMedioPagoTests {
 
     private static final ServidorPagosDePrueba PAGOS = levantar();
@@ -68,36 +72,45 @@ class ValidacionMedioPagoTests {
     }
 
     @Test
-    void conElMedioValidadoResponde202YGuardaElPedidoConSuComando() throws Exception {
+    void conElMedioValidadoResponde202YGuardaElPedidoConSuComando(CapturedOutput salida) throws Exception {
         crear().andExpect(status().isAccepted());
 
         assertThat(filas("pedido")).isEqualTo(1);
         assertThat(filas("outbox")).isEqualTo(1);
         assertThat(PAGOS.recibidas).hasSize(1);
         assertThat(PAGOS.recibidas.get(0).getMontoCentavos()).isEqualTo(5_000L);
-        assertThat(PAGOS.recibidas.get(0).getCorrelationId())
+        String correlationId = PAGOS.recibidas.get(0).getCorrelationId();
+        assertThat(correlationId)
                 .isEqualTo(jdbc.sql("SELECT correlation_id FROM pedido").query(String.class).single());
+        assertThat(salida.getOut().lines()).anyMatch(linea -> linea.contains("[correlationId=" + correlationId + "]")
+                && linea.contains("Medio de pago validado por servicio-pagos: montoCentavos=5000"));
         // El deadline configurado en application.yml (2 s) llega al servidor.
         assertThat(PAGOS.deadlineRecibido).isBetween(1_000L, 2_000L);
     }
 
     @Test
-    void conElMedioRechazadoResponde422SinGuardarNada() throws Exception {
+    void conElMedioRechazadoResponde422SinGuardarNada(CapturedOutput salida) throws Exception {
         PAGOS.rechazar(MotivoRechazo.MOTIVO_RECHAZO_MONTO_SUPERA_LIMITE);
 
         crear().andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.message")
                         .value("Medio de pago no válido: el monto supera el límite por operación"));
 
+        String correlationId = PAGOS.recibidas.get(0).getCorrelationId();
+        assertThat(salida.getOut().lines()).anyMatch(linea -> linea.contains("[correlationId=" + correlationId + "]")
+                && linea.contains("Medio de pago rechazado por servicio-pagos: MOTIVO_RECHAZO_MONTO_SUPERA_LIMITE"));
         verificarQueNoSeGuardoNada();
     }
 
     @Test
-    void conUnErrorGrpcResponde503SinGuardarNada() throws Exception {
+    void conUnErrorGrpcResponde503SinGuardarNada(CapturedOutput salida) throws Exception {
         PAGOS.fallar(Status.INTERNAL);
 
         crear().andExpect(status().isServiceUnavailable());
 
+        String correlationId = PAGOS.recibidas.get(0).getCorrelationId();
+        assertThat(salida.getOut().lines()).anyMatch(linea -> linea.contains("[correlationId=" + correlationId + "]")
+                && linea.contains("servicio-pagos no disponible:"));
         verificarQueNoSeGuardoNada();
     }
 
