@@ -162,6 +162,10 @@ esperar_estado_pedido() {
             if [ "$estado" = "$esperado" ]; then
                 return 0
             fi
+            if [ "$estado" = "CONFIRMADO" ] || [ "$estado" = "RECHAZADO" ]; then
+                echo "El pedido $pedido_id terminó en estado final $estado (se esperaba $esperado)"
+                return 1
+            fi
         fi
         sleep 1
     done

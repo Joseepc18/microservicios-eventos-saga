@@ -45,7 +45,7 @@ PEDIDO_ID=$(id_respuesta)
 CORR_ID=$(campo_json_texto correlationId)
 ESTADO_INICIAL=$(campo_json_texto estado)
 echo "$(hora) POST /api/pedidos [p01-crear-pedido] -> $r"
-cat "$CUERPO"; echo
+[ -f "$CUERPO" ] && cat "$CUERPO"; echo
 verificar "Código HTTP inicial de POST /api/pedidos" "$HTTP_CODE" "202"
 verificar "Estado inicial devuelto en la respuesta 202" "$ESTADO_INICIAL" "PENDIENTE"
 [ -n "$PEDIDO_ID" ] && [ -n "$CORR_ID" ] || { echo "No se obtuvo pedidoId o correlationId"; exit 1; }
@@ -104,9 +104,11 @@ verificar "Cobro aprobado en pagos_db" "$COBRO_ESTADO" "APROBADO:$MONTO_ESPERADO
 titulo "7. Logs correlacionados por correlationId"
 guardar_logs_saga "$CORR_ID"
 LOGS_PED=$(grep -c "PagosClient.*Medio de pago validado" "$EVID/logs-saga.txt" || true)
+LOGS_PROD=$(grep -c "SagaInventario.*reservadas" "$EVID/logs-saga.txt" || true)
 LOGS_PAG_GRPC=$(grep -c '"msg":"Medio de pago validado"' "$EVID/logs-saga.txt" || true)
 LOGS_PAG_COBRO=$(grep -c '"msg":"Comando de cobro confirmado"' "$EVID/logs-saga.txt" || true)
 verificar "Log de validación gRPC en servicio-pedidos" "$([ "$LOGS_PED" -ge 1 ] && echo si || echo no)" "si"
+verificar "Log de reserva en servicio-productos" "$([ "$LOGS_PROD" -ge 1 ] && echo si || echo no)" "si"
 verificar "Log de validación gRPC en servicio-pagos" "$([ "$LOGS_PAG_GRPC" -ge 1 ] && echo si || echo no)" "si"
 verificar "Log de cobro confirmado en servicio-pagos" "$([ "$LOGS_PAG_COBRO" -ge 1 ] && echo si || echo no)" "si"
 

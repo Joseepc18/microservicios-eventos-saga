@@ -11,6 +11,16 @@ CANTIDAD=${1:-2}
 MEDIO_PAGO="${MEDIO_PAGO_ID:-mp-demo-1}"
 iniciar_evidencia P08 "Caída del broker y recuperación con Transactional Outbox"
 
+RMQ_DETENIDO=0
+limpiar() {
+    if [ "$RMQ_DETENIDO" -eq 1 ]; then
+        echo "Restaurando rabbitmq tras salida anticipada..."
+        dc start rabbitmq >/dev/null 2>&1 || true
+    fi
+    rm -rf "$TMP_DIR"
+}
+trap limpiar EXIT
+
 fallos=0
 verificar() {
     local desc=$1 obtenido=$2 esperado=$3
@@ -51,6 +61,7 @@ echo "StartedAt inicial: pedidos=$START_PED_ANTES | pagos=$START_PAG_ANTES"
 
 titulo "2. Detener solo RabbitMQ (docker compose stop rabbitmq)"
 echo "$(hora) docker compose stop rabbitmq"
+RMQ_DETENIDO=1
 dc stop rabbitmq
 sleep 2
 echo "\$ docker compose ps -a --format 'table {{.Service}}\t{{.Status}}'"
@@ -78,7 +89,7 @@ PEDIDO_ID=$(id_respuesta)
 CORR_ID=$(campo_json_texto correlationId)
 ESTADO_INICIAL=$(campo_json_texto estado)
 echo "$(hora) POST /api/pedidos [p08-crear-con-broker-caido] -> $r"
-cat "$CUERPO"; echo
+[ -f "$CUERPO" ] && cat "$CUERPO"; echo
 verificar "Código HTTP de POST /api/pedidos con broker caído" "$HTTP_CODE" "202"
 verificar "Estado inicial con broker caído" "$ESTADO_INICIAL" "PENDIENTE"
 [ -n "$PEDIDO_ID" ] && [ -n "$CORR_ID" ] || { echo "No se obtuvo pedidoId o correlationId"; exit 1; }
@@ -102,6 +113,7 @@ titulo "5. Iniciar RabbitMQ (sin reiniciar ningún servicio) y esperar CONFIRMAD
 T_START=$(date -u +%s)
 echo "$(hora) docker compose start rabbitmq"
 dc start rabbitmq
+RMQ_DETENIDO=0
 esperar_saludable rabbitmq 60
 esperar_estado_pedido "$PEDIDO_ID" "CONFIRMADO" 60
 T_CONF=$(date -u +%s)
