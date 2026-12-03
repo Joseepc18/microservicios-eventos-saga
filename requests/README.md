@@ -5,9 +5,9 @@ Ejemplos reproducibles de todas las operaciones de `servicio-productos` y `servi
 | Archivo | Contenido |
 |---|---|
 | [verificacion.http](verificacion.http) | Salud del Gateway y de los servicios, rutas `lb://`, registro de Eureka y la solicitud para comprobar el balanceo |
-| [productos.http](productos.http) | CRUD de productos y descuento de stock |
+| [productos.http](productos.http) | CRUD de productos |
 | [pedidos.http](pedidos.http) | Crear, consultar y listar pedidos; `X-Request-Id` |
-| [errores.http](errores.http) | `404`, `409`, `400`, `405` y `415` de ambos servicios |
+| [errores.http](errores.http) | `404`, `400`, `405` y `415` de ambos servicios |
 | [servicio-caido.http](servicio-caido.http) | `503` con `servicio-productos` detenido (requiere detener contenedores) |
 
 ## Cómo usarla
@@ -31,6 +31,6 @@ Cada solicitud indica en un comentario el código que debe devolver (`# Esperado
 
 - **Compatibilidad:** las referencias a respuestas anteriores (`{{crearProducto.response.body.$.id}}`) usan la sintaxis de REST Client. IntelliJ no las entiende: allí hay que reemplazar el identificador a mano por el que devolvió la solicitud anterior.
 - **`X-Instance-Id`:** la respuesta indica qué instancia atendió la solicitud (`productos-1`, `productos-2` o `pedidos-1`). Repetir `GET /api/productos/1` en `verificacion.http` muestra el balanceo.
-- **Pedidos en `PENDIENTE`:** los pedidos creados no descuentan stock todavía; quedan `PENDIENTE` hasta que existan la reserva por mensajería y `servicio-pagos` (ver [docs/api.md](../docs/api.md#publicar-a-mano-los-eventos-de-respuesta)). Para volver a los datos iniciales: `docker compose down -v` y levantar de nuevo.
+- **Pedidos en `INVENTARIO_RESERVADO`:** los pedidos creados reservan el stock de forma asíncrona por mensajería y quedan esperando el cobro en `INVENTARIO_RESERVADO` hasta que exista `servicio-pagos` (ver [docs/api.md](../docs/api.md#publicar-a-mano-los-eventos-de-respuesta)). Para volver a los datos iniciales: `docker compose down -v` y levantar de nuevo.
 - **Servicio caído:** seguir los pasos de [servicio-caido.http](servicio-caido.http): detener las dos instancias de productos, esperar unos 30 s, enviar las solicitudes y volver a iniciarlas con `docker compose start servicio-productos-1 servicio-productos-2`.
 - **Sin secretos:** la colección no contiene claves ni tokens. Las contraseñas de la base de datos solo existen en el archivo `.env`, que no se versiona.

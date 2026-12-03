@@ -53,23 +53,19 @@ Al iniciar, Flyway crea la tabla `producto` y carga 5 productos de ejemplo.
 | `GET /productos/{id}` | Obtiene un producto | `200` | `404`, `400` (id no numérico) |
 | `POST /productos` | Crea un producto | `201` + `Location` | `400` |
 | `PUT /productos/{id}` | Reemplaza los datos de un producto | `200` | `400`, `404` |
-| `DELETE /productos/{id}` | Elimina un producto | `204` | `404` |
-| `PATCH /productos/{id}/stock` | Descuenta stock | `200` (producto actualizado) | `400`, `404`, `409` |
-| `PATCH /productos/{id}/stock/reponer` | Repone stock | `200` (producto actualizado) | `400`, `404` |
+| `DELETE /productos/{id}` | Elimina un producto | `204` | `404`, `409` |
 
-#### `PATCH /productos/{id}/stock`
+La reserva y liberación de stock ya no tienen endpoints HTTP (`PATCH /productos/{id}/stock` y `/stock/reponer` fueron retirados): ocurren de forma asíncrona a través de los comandos `inventario.comando.reservar` e `inventario.comando.liberar` en RabbitMQ.
 
-Ningún servicio la llama: `servicio-pedidos` dejó de usarla al pasar a la Saga, y se retirará cuando la reserva llegue por mensajería (issue #5). Cuerpo:
+### Mensajería (`inventario.comandos`)
 
-```json
-{ "cantidad": 3 }
-```
+Las dos instancias de `servicio-productos` declaran la topología completa al arrancar y compiten por la cola `inventario.comandos` (`ackMode = MANUAL`):
 
-`cantidad` es obligatoria y debe ser un entero mayor o igual a 1. El descuento es una sola sentencia atómica (`UPDATE ... WHERE stock >= cantidad`), por lo que dos instancias que descuenten a la vez nunca dejan el stock en negativo. Si el stock es insuficiente responde `409` y no modifica nada.
-
-#### `PATCH /productos/{id}/stock/reponer`
-
-Tampoco la llama ningún servicio, y se retirará junto con el descuento. Mismo cuerpo que el descuento (`{ "cantidad": 3 }`, entero mayor o igual a 1). Suma la cantidad sobre el valor actual en una sola sentencia atómica (`UPDATE ... SET stock = stock + cantidad`), así que no pisa los descuentos que hagan otras instancias a la vez. Responde `404` si el producto no existe.
+- **`inventario.comando.reservar`:** descuenta stock atómicamente (`UPDATE ... WHERE stock >= cantidad`), registra una única reserva por `pedidoId` en `reserva_inventario` y guarda `inventario.evento.reservado` en `outbox`. Si el stock no alcanza o el producto no existe, no modifica stock y guarda `inventario.evento.rechazado` con su `motivo`.
+- **`inventario.comando.liberar`:** pasa la reserva de `RESERVADA` a `LIBERADA` en una sentencia condicional, repone el stock una sola vez y guarda `inventario.evento.liberado` en `outbox`.
+- **Idempotencia, reintentos y DLQ:** cada `eventId` se registra en `mensaje_procesado` dentro de la misma transacción; un comando repetido recibe ACK sin repetir el efecto. Fallos transitorios se reintentan hasta 3 veces por `inventario.comandos.retry` (TTL 5 s, cabecera `x-intentos`); mensajes mal formados, tipos desconocidos o reintentos agotados van a `inventario.comandos.dlq`.
+- **Outbox:** cada instancia ejecuta el despachador cada segundo usando `FOR UPDATE SKIP LOCKED` para no publicar la misma fila a la vez.
+- **P02 (consumidor apagado):** se puede iniciar ambas instancias con `SPRING_RABBITMQ_LISTENER_SIMPLE_AUTO_STARTUP=false` para pausar el consumo sin afectar el catálogo REST.
 
 ### Errores
 
@@ -78,10 +74,10 @@ Todos los errores usan el mismo cuerpo JSON:
 ```json
 {
   "timestamp": "2026-11-18T21:30:00.123Z",
-  "status": 409,
-  "error": "Conflict",
-  "message": "Stock insuficiente para el producto 1 (solicitado: 500)",
-  "path": "/productos/1/stock"
+  "status": 404,
+  "error": "Not Found",
+  "message": "No existe el producto con id 99",
+  "path": "/productos/99"
 }
 ```
 
@@ -90,8 +86,8 @@ Todos los errores usan el mismo cuerpo JSON:
 | `400` | Validación fallida, JSON malformado o id no numérico. En validación, `message` lista los campos inválidos |
 | `404` | El producto o la ruta no existen |
 | `405` | Método HTTP no permitido en esa ruta |
+| `409` | No se puede eliminar el producto porque tiene reservas asociadas |
 | `415` | `Content-Type` no soportado (el cuerpo debe ser `application/json`) |
-| `409` | Stock insuficiente |
 | `500` | Error inesperado (el detalle solo queda en el log del servicio) |
 
 ### Ejemplos
@@ -110,26 +106,21 @@ curl -X PUT http://127.0.0.1:8080/api/productos/1 \
   -H "Content-Type: application/json" \
   -d '{"nombre":"Laptop 14 pulgadas","descripcion":"16 GB de RAM","precio":699.90,"stock":25}'
 
-# Descontar stock
-curl -X PATCH http://127.0.0.1:8080/api/productos/1/stock \
-  -H "Content-Type: application/json" \
-  -d '{"cantidad":3}'
-
 # Eliminar
 curl -X DELETE http://127.0.0.1:8080/api/productos/6
 ```
 
 ### Persistencia
 
-Cada instancia usa su propia base, `productos_db`, con el rol `productos_app`, a través del módulo [`persistence-routing`](../persistence-routing/README.md): las escrituras (`POST`, `PUT`, `DELETE` y `PATCH` de stock) van al primario y las lecturas (`GET`, con `@Transactional(readOnly = true)`) se reparten por turnos entre `replica1` y `replica2`. La conexión se configura con `PERSISTENCE_ROUTING_*` en `docker-compose.yml`. Cada decisión queda en el log (`docker compose logs servicio-productos-1 | grep "DB route"`).
+Cada instancia usa su propia base, `productos_db`, con el rol `productos_app`, a través del módulo [`persistence-routing`](../persistence-routing/README.md): las escrituras (`POST`, `PUT`, `DELETE`, consumidor de `inventario.comandos` y despachador del outbox) van al primario y las lecturas (`GET`, con `@Transactional(readOnly = true)`) se reparten por turnos entre `replica1` y `replica2`. La conexión se configura con `PERSISTENCE_ROUTING_*` en `docker-compose.yml`. Cada decisión queda en el log (`docker compose logs servicio-productos-1 | grep "DB route"`).
 
-Como las réplicas se actualizan con un pequeño retraso, un `GET` inmediatamente después de un `POST` o `PUT` puede devolver todavía el dato anterior (o `404`, si es un producto recién creado). Es el comportamiento esperado de la replicación asíncrona; el `PATCH` de stock no se ve afectado porque descuenta en el primario.
+Como las réplicas se actualizan con un pequeño retraso, un `GET` inmediatamente después de un `POST`, `PUT` o una reserva por mensajería puede devolver todavía el dato anterior (o `404`, si es un producto recién creado). Es el comportamiento esperado de la replicación asíncrona; la reserva y liberación operan siempre en el primario.
 
 ## servicio-pedidos
 
 Registro de pedidos y **orquestador de la Saga** ([diseño](diseno-eventos.md)). Para crear un pedido consulta el precio en `servicio-productos` por su nombre lógico de Eureka (`http://servicio-productos`, resuelto por Spring Cloud LoadBalancer); el resto del proceso avanza por mensajes de RabbitMQ.
 
-> **Estado actual:** todavía no existen la reserva de inventario por mensajería en `servicio-productos` (issue #5) ni `servicio-pagos` (issue #7). Por eso **un pedido nuevo queda en `PENDIENTE`**: su comando de reserva espera en la cola `inventario.comandos`. El flujo completo se puede recorrer [publicando a mano los eventos de respuesta](#publicar-a-mano-los-eventos-de-respuesta).
+> **Estado actual:** `servicio-productos` ya procesa `inventario.comandos`, pero todavía no existe `servicio-pagos` (issue #7). Por eso **un pedido nuevo con stock suficiente avanza automáticamente a `INVENTARIO_RESERVADO`** (y sin stock pasa a `RECHAZADO`): el comando `pago.comando.procesar` espera en la cola `pagos.comandos`. El resto del flujo se puede completar [publicando a mano los eventos de pago](#publicar-a-mano-los-eventos-de-respuesta).
 
 | Desde | Base |
 |---|---|
@@ -245,9 +236,9 @@ En la interfaz de administración (http://127.0.0.1:15672): **Exchanges → `sag
 }
 ```
 
-- Éxito: `inventario.evento.reservado` y después `pago.evento.aprobado`.
-- Compensación: `inventario.evento.reservado`, `pago.evento.rechazado` (con `"motivo"` en `datos`) y `inventario.evento.liberado`.
-- Sin stock: `inventario.evento.rechazado` (con `"motivo"`).
+- Éxito: `servicio-productos` ya publica `inventario.evento.reservado`; basta publicar `pago.evento.aprobado` (con `"cobroId"`).
+- Compensación: tras la reserva automática, publicar `pago.evento.rechazado` (con `"motivo"` en `datos`); `servicio-pedidos` emite `inventario.comando.liberar` y `servicio-productos` repone el stock y responde `inventario.evento.liberado` automáticamente.
+- Sin stock: ocurre automáticamente al crear un pedido por encima del stock disponible (`inventario.evento.rechazado`).
 
 ### Timeouts y reintentos HTTP
 

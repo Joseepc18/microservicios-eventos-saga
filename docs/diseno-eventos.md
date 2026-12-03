@@ -1,6 +1,6 @@
 # Diseño de la arquitectura orientada a eventos
 
-Estado: **en implementación**. Están hechas la infraestructura base (RabbitMQ en Compose, `pagos_db` con `pagos_app` y Spring AMQP en los servicios Java con su indicador de salud desactivado) y la parte de `servicio-pedidos` (Saga orquestada, topología completa, Outbox, consumo idempotente, reintentos y DLQ). **Faltan** la reserva y liberación por mensajería en `servicio-productos`, `servicio-pagos` y la validación gRPC del medio de pago (con sus respuestas `422` y `503`), así que un pedido nuevo queda en `PENDIENTE`. El contrato gRPC está en [`proto/pagos/v1/pagos.proto`](../proto/pagos/v1/pagos.proto).
+Estado: **en implementación**. Están hechas la infraestructura base (RabbitMQ en Compose, `pagos_db` con `pagos_app` y Spring AMQP en los servicios Java con su indicador de salud desactivado), `servicio-pedidos` (Saga orquestada, topología completa, Outbox, consumo idempotente, reintentos y DLQ) y `servicio-productos` (reserva y liberación de inventario por mensajería, Outbox con `FOR UPDATE SKIP LOCKED`, consumo idempotente, reintentos, DLQ y retiro de `PATCH /stock*`). **Faltan** `servicio-pagos` y la validación gRPC del medio de pago (con sus respuestas `422` y `503`), así que un pedido nuevo con stock avanza hasta `INVENTARIO_RESERVADO` esperando el cobro. El contrato gRPC está en [`proto/pagos/v1/pagos.proto`](../proto/pagos/v1/pagos.proto).
 
 ## 1. Proceso de negocio
 

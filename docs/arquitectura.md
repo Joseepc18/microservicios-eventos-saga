@@ -166,7 +166,7 @@ docker compose up -d --build --wait
 
 ## RabbitMQ
 
-Compose levanta un nodo `rabbitmq` (imagen `rabbitmq:4.4-management`) para la mensajería del [diseño](diseno-eventos.md). `servicio-pedidos` declara la topología completa (exchanges `saga.exchange` y `saga.dlx`, y cada cola con su `.retry` y su `.dlq`), publica sus comandos desde el outbox y consume `pedidos.eventos`. `servicio-productos` y `servicio-pagos` todavía no consumen sus colas, así que los comandos esperan en ellas.
+Compose levanta un nodo `rabbitmq` (imagen `rabbitmq:4.4-management`) para la mensajería del [diseño](diseno-eventos.md). `servicio-pedidos` y `servicio-productos` declaran la topología completa (exchanges `saga.exchange` y `saga.dlx`, y cada cola con su `.retry` y su `.dlq`), publican mediante outbox y consumen `pedidos.eventos` e `inventario.comandos` respectivamente. `servicio-pagos` todavía no existe, así que `pago.comando.procesar` espera en `pagos.comandos`.
 
 - **Datos persistentes:** volumen `rabbitmq_data` y `hostname: rabbitmq`. El nombre del nodo (`rabbit@<hostname>`) forma parte de la ruta de datos; sin un hostname fijo, cada contenedor nuevo empezaría vacío.
 - **Usuario:** `RABBITMQ_USER` y `RABBITMQ_PASSWORD` del `.env`, creado solo con el volumen vacío. El usuario `guest` por defecto no se usa.

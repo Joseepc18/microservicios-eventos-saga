@@ -6,7 +6,7 @@ Reto para evolucionar un sistema de microservicios hacia una arquitectura orient
 
 El punto de partida es un sistema de microservicios en Spring Boot con descubrimiento dinámico (Eureka), un único punto de entrada con balanceo de carga (Spring Cloud Gateway) y una capa PostgreSQL con un nodo primario y dos réplicas de lectura. Todo se levanta con Docker Compose.
 
-> **Estado:** están implementadas la infraestructura (RabbitMQ, `pagos_db`, Spring AMQP) y la parte de **`servicio-pedidos`**: Saga orquestada, Transactional Outbox y consumo idempotente. **Todavía faltan** la reserva de inventario por mensajería en `servicio-productos`, el servicio de pagos en Go y la validación gRPC del medio de pago. Hasta entonces **un pedido nuevo queda en `PENDIENTE`**; el flujo se puede recorrer [publicando a mano los eventos](docs/api.md#publicar-a-mano-los-eventos-de-respuesta). El sistema base se construyó en la [actividad anterior](actividad-anterior/README.md) y el diseño de la evolución está en [docs/diseno-eventos.md](docs/diseno-eventos.md).
+> **Estado:** están implementadas la infraestructura (RabbitMQ, `pagos_db`, Spring AMQP), **`servicio-pedidos`** (Saga orquestada, Transactional Outbox y consumo idempotente) y **`servicio-productos`** (reserva y liberación de inventario por mensajería, Outbox con `FOR UPDATE SKIP LOCKED` y consumo idempotente). **Todavía faltan** el servicio de pagos en Go y la validación gRPC del medio de pago. Hasta entonces **un pedido nuevo con stock avanza hasta `INVENTARIO_RESERVADO`** (y sin stock pasa a `RECHAZADO`); el resto del flujo se puede recorrer [publicando a mano los eventos de pago](docs/api.md#publicar-a-mano-los-eventos-de-respuesta). El sistema base se construyó en la [actividad anterior](actividad-anterior/README.md) y el diseño de la evolución está en [docs/diseno-eventos.md](docs/diseno-eventos.md).
 
 ## Equipo
 
@@ -20,13 +20,13 @@ El punto de partida es un sistema de microservicios en Spring Boot con descubrim
 
 El dominio es un catálogo de productos con pedidos:
 
-- **`servicio-productos`** (dos instancias idénticas) administra el catálogo y el inventario.
+- **`servicio-productos`** (dos instancias idénticas) administra el catálogo y reserva o libera inventario por mensajería como participante de la Saga.
 - **`servicio-pedidos`** registra pedidos y orquesta la Saga. Para crear uno consulta el precio en `servicio-productos` por su nombre lógico de Eureka, sin URLs fijas; la reserva, el cobro y la liberación viajan como mensajes y se publican con Transactional Outbox.
 - **`api-gateway`** es el único punto de entrada (`/api/productos/**` y `/api/pedidos/**`). Reparte las solicitudes por turnos entre las instancias registradas en Eureka y reintenta los `GET` ante una instancia caída.
 - **`discovery-server`** (Eureka) mantiene el registro de instancias. Sus tiempos están ajustados para que la caída de una instancia se note en segundos.
 - **PostgreSQL** corre como un primario y dos réplicas físicas con replicación por WAL. Cada servicio tiene su propia base (`productos_db`, `pedidos_db`) y su propio rol, sin acceso a las bases de los demás. `pagos_db` y el rol `pagos_app` ya se crean para `servicio-pagos`, que todavía no existe.
 - **`persistence-routing`** es una librería compartida: envía las escrituras al primario y reparte las lecturas entre las réplicas sanas. Si una réplica cae, sale de la rotación; si ninguna responde, las lecturas pasan al primario. Las lecturas que deben ver una escritura reciente se declaran críticas y van siempre al primario.
-- **RabbitMQ** (con interfaz de administración) lleva los mensajes de la Saga. Hoy solo `servicio-pedidos` publica y consume; también declara la topología completa de colas.
+- **RabbitMQ** (con interfaz de administración) lleva los mensajes de la Saga. `servicio-pedidos` y `servicio-productos` ya declaran la topología completa, publican por outbox y consumen sus colas; falta `servicio-pagos`.
 
 Eureka administra solo a los microservicios. La elección de réplicas PostgreSQL es otra responsabilidad y la resuelve `persistence-routing`.
 
@@ -64,6 +64,8 @@ flowchart LR
     ped -->|"por nombre lógico"| prod1
     ped -->|"por nombre lógico"| prod2
     ped <-->|"mensajes de la Saga"| rabbit
+    prod1 <-->|"inventario.comandos / eventos"| rabbit
+    prod2 <-->|"inventario.comandos / eventos"| rabbit
 
     gw -.->|"registro y consulta"| eureka
     negocio -.->|"registro, latido y consulta"| eureka
@@ -437,7 +439,7 @@ Ejemplos de todas las operaciones a través del Gateway, con casos de error y ve
 ## Limitaciones conocidas
 
 - Sin failover del primario PostgreSQL ni transacciones distribuidas: la consistencia entre servicios es eventual, mediante la Saga.
-- La Saga no tiene timeout y, hasta que existan sus otros dos participantes, los pedidos quedan en `PENDIENTE`.
+- La Saga no tiene timeout y, mientras no exista `servicio-pagos`, los pedidos con stock quedan en `INVENTARIO_RESERVADO`.
 - El Gateway no tiene autenticación y Eureka es un servidor único, sin alta disponibilidad: es un laboratorio, no un despliegue de producción.
 - La replicación es asíncrona: una lectura ordinaria puede no ver una escritura reciente (por eso existen las lecturas críticas).
 - La retención de WAL por slots puede acumular espacio en el primario mientras una réplica está caída (tope: 1 GB).

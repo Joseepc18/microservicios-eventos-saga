@@ -38,6 +38,8 @@ flowchart LR
     ped -->|"por nombre lógico"| prod1
     ped -->|"por nombre lógico"| prod2
     ped <-->|"mensajes de la Saga"| rabbit
+    prod1 <-->|"inventario.comandos / eventos"| rabbit
+    prod2 <-->|"inventario.comandos / eventos"| rabbit
 
     gw -.->|"registro y consulta"| eureka
     negocio -.->|"registro, latido y consulta"| eureka
@@ -55,7 +57,7 @@ Cómo leerlo:
 - **Líneas gruesas:** escrituras y lecturas críticas, que van al primario.
 - **Líneas finas hacia las réplicas:** lecturas ordinarias (`@Transactional(readOnly = true)`), repartidas por turnos entre `replica1` y `replica2`. Si ninguna réplica está apta, el módulo las degrada al primario.
 - **Redes:** el Gateway y Eureka solo están en `red_app`; PostgreSQL solo en `red_datos`; RabbitMQ solo en `red_mensajeria`; los servicios de negocio están en las tres. Por eso el Gateway no puede llegar a la base de datos ni al broker.
-- **RabbitMQ:** por ahora solo `servicio-pedidos` publica y consume.
+- **RabbitMQ:** `servicio-pedidos` y las dos instancias de `servicio-productos` publican mediante outbox y consumen sus colas; falta `servicio-pagos`.
 - **Puertos:** los números "host" son los publicados en la máquina del usuario (los de las aplicaciones y RabbitMQ se cambian en `.env`; los de PostgreSQL están fijos en `docker-compose.yml`). Dentro de Compose, cada contenedor usa su puerto interno (el mismo número en las aplicaciones y `5432` en los tres nodos de PostgreSQL).
 
 | Componente | Nombre en Compose | Puerto en el host | Puerto interno |
@@ -90,7 +92,7 @@ Una réplica está apta si responde, sigue en modo recuperación (no fue promovi
 
 ## Secuencia: crear un pedido
 
-`POST /api/pedidos` responde antes de que termine el proceso: la Saga sigue por mensajería. `servicio-productos` y `servicio-pagos` todavía no consumen sus comandos; la parte posterior al `202` describe el [diseño](diseno-eventos.md) y lo que `servicio-pedidos` ya hace con cada respuesta.
+`POST /api/pedidos` responde antes de que termine el proceso: la Saga sigue por mensajería. `servicio-productos` ya procesa las reservas y liberaciones, pero `servicio-pagos` todavía no existe; la parte de pagos describe el [diseño](diseno-eventos.md) y lo que `servicio-pedidos` ya hace con cada respuesta.
 
 ```mermaid
 sequenceDiagram
