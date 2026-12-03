@@ -6,7 +6,7 @@ Reto para evolucionar un sistema de microservicios hacia una arquitectura orient
 
 El punto de partida es un sistema de microservicios en Spring Boot con descubrimiento dinámico (Eureka), un único punto de entrada con balanceo de carga (Spring Cloud Gateway) y una capa PostgreSQL con un nodo primario y dos réplicas de lectura. Todo se levanta con Docker Compose.
 
-> **Estado:** está implementada toda la arquitectura del reto: infraestructura (RabbitMQ, `pagos_db`, Spring AMQP), **`servicio-pedidos`** (validación gRPC del medio de pago, Saga orquestada, Transactional Outbox y consumo idempotente), **`servicio-productos`** (reserva y liberación de inventario por mensajería) y **`servicio-pagos`** en Go (validación gRPC y cobros por mensajería, Outbox e idempotencia). Un pedido nuevo valida el medio de pago por gRPC y recorre automáticamente toda la Saga (reserva, cobro y compensación). Solo faltan las pruebas restantes (P02–P07, P09–P10 en #9 y #10) y los entregables finales (#12). El sistema base se construyó en la [actividad anterior](actividad-anterior/README.md) y el diseño de la evolución está en [docs/diseno-eventos.md](docs/diseno-eventos.md).
+> **Estado:** está implementada toda la arquitectura del reto: infraestructura (RabbitMQ, `pagos_db`, Spring AMQP), **`servicio-pedidos`** (validación gRPC del medio de pago, Saga orquestada, Transactional Outbox y consumo idempotente), **`servicio-productos`** (reserva y liberación de inventario por mensajería) y **`servicio-pagos`** en Go (validación gRPC y cobros por mensajería, Outbox e idempotencia). Un pedido nuevo valida el medio de pago por gRPC y recorre automáticamente toda la Saga. Están implementadas las pruebas P01, P05, P07, P08, P09 y P10 con sus evidencias; faltan P02, P03, P04 y P06 (#9) y los entregables finales. El sistema base se construyó en la [actividad anterior](actividad-anterior/README.md) y el diseño está en [docs/diseno-eventos.md](docs/diseno-eventos.md).
 
 ## Equipo
 
@@ -133,7 +133,7 @@ Dentro de la red de Compose cada contenedor usa su puerto interno (el mismo núm
 | Requisito | Para qué | Notas |
 |---|---|---|
 | Git | Clonar el repositorio | |
-| Docker con Compose v2 (`docker compose`) | Construir y ejecutar todo el sistema | En Windows y macOS, Docker Desktop. Se necesita una versión reciente de Compose (se usa `docker compose up --wait`); se desarrolló con Docker 29 y Compose 5 |
+| Docker con Compose v2 (`docker compose`) | Construir y ejecutar todo el sistema | En Windows y macOS, Docker Desktop. Se necesita una versión reciente de Compose (`up --wait`; el entorno aislado usa `!reset` y `!override`); se desarrolló con Docker 29 y Compose 5 |
 | Conexión a Internet | La primera vez | Descarga las imágenes base, Maven y las dependencias. La primera construcción completa tarda unos 4 minutos (medido en Docker Desktop) |
 | Puertos libres: 8080-8083, 8761, 9090, 5432-5434, 5672, 15672 | Publicar los servicios en el host | Los de las aplicaciones y RabbitMQ se cambian en `.env`; los de PostgreSQL no |
 | Bash, `curl` y `awk` | Solo para los scripts de pruebas y los ejemplos con `curl` | En Windows, Git Bash (viene con Git for Windows) |
@@ -358,15 +358,57 @@ Con el entorno levantado (`docker compose up -d --build --wait`), desde Bash (en
 | Prueba | Script | Evidencia | Estado |
 |---|---|---|---|
 | P01 · Flujo exitoso | [`scripts/p01-flujo-exitoso.sh`](scripts/p01-flujo-exitoso.sh) | [`docs/evidencias/P01/`](docs/evidencias/P01/README.md) | Implementada |
+| P05 · Reintentos y recuperación | [`scripts/p05-reintentos.sh`](scripts/p05-reintentos.sh) | [`docs/evidencias/P05/`](docs/evidencias/P05/README.md) | Implementada |
+| P07 · Compensación | [`scripts/p07-compensacion.sh`](scripts/p07-compensacion.sh) | [`docs/evidencias/P07/`](docs/evidencias/P07/README.md) | Implementada |
 | P08 · Caída del broker (Outbox) | [`scripts/p08-broker-caido.sh`](scripts/p08-broker-caido.sh) | [`docs/evidencias/P08/`](docs/evidencias/P08/README.md) | Implementada |
-| P02–P07, P09–P10 | — | — | Pendiente (issues #9 y #10) |
+| P09 · gRPC real Java → Go | [`scripts/p09-grpc.sh`](scripts/p09-grpc.sh) | [`docs/evidencias/P09/`](docs/evidencias/P09/README.md) | Implementada |
+| P10 · Servicio Go caído | [`scripts/p10-go-caido.sh`](scripts/p10-go-caido.sh) | [`docs/evidencias/P10/`](docs/evidencias/P10/README.md) | Implementada |
+| P02, P03, P04 y P06 | — | — | Pendiente (#9) |
 
 ```bash
 ./scripts/p01-flujo-exitoso.sh
+./scripts/p05-reintentos.sh
+./scripts/p07-compensacion.sh
 ./scripts/p08-broker-caido.sh
+./scripts/p09-grpc.sh
+./scripts/p10-go-caido.sh
 ```
 
 Cada script guarda su salida real (`salida.txt`) y los logs correlacionados (`logs-saga.txt`) en `docs/evidencias/<prueba>/`, y devuelve código distinto de cero si alguna verificación falla.
+
+P05, P07, P09 y P10 crean sus propios productos y medios de pago, descubren el puerto publicado
+del Gateway y pueden ejecutarse por separado y repetirse sin asumir identificadores ni saldos
+iniciales de ejecuciones anteriores. P05 demuestra dos fallos y recuperación automática; también
+provoca un fallo persistente, comprueba el límite de tres reintentos y la DLQ y, tras corregir
+su propio medio de prueba, reenvía el mismo comando desde Outbox. Conserva la copia agotada en
+DLQ como evidencia. P10 detiene únicamente Go y lo restaura también ante una salida anticipada.
+
+Las pruebas se ejecutan en serie, sin otras solicitudes al mismo proyecto. `ENV_FILE` permite
+seleccionar las credenciales y `GATEWAY` una URL explícita; `EVIDENCIAS_DIR` cambia la carpeta
+de resultados. `HTTP_CONNECT_TIMEOUT` y `HTTP_TIMEOUT` acotan las solicitudes HTTP (3 y 40 s).
+
+#### Reproducir la issue #10 desde un entorno limpio
+
+El archivo [`scripts/compose.pruebas.yml`](scripts/compose.pruebas.yml) permite levantar un proyecto
+independiente con volúmenes nuevos y solo el Gateway publicado en un puerto local libre asignado
+por Docker. Desde la raíz, con `.env` configurado, en Bash/Git Bash:
+
+```bash
+export COMPOSE_PROJECT_NAME="issue10-$(date +%s)"
+export COMPOSE_PATH_SEPARATOR=';'
+export COMPOSE_FILE='docker-compose.yml;scripts/compose.pruebas.yml'
+docker compose up -d --build --wait
+# Cada script es autónomo; puede elegirse cualquiera sin ejecutar los anteriores.
+bash scripts/p05-reintentos.sh
+bash scripts/p07-compensacion.sh
+bash scripts/p09-grpc.sh
+bash scripts/p10-go-caido.sh
+```
+
+Para conservar las evidencias versionadas durante una repetición, anteponga
+`EVIDENCIAS_DIR=target/repeticion` al comando del script. Al terminar, `docker compose down`
+detiene ese proyecto; `docker compose down -v` también elimina sus datos de prueba.
+El nombre de proyecto generado permite que una nueva ejecución empiece con volúmenes nuevos.
 
 Las pruebas P01-P08 de la actividad anterior, con sus scripts, evidencias e informe, están en [actividad-anterior/](actividad-anterior/README.md). Usan otra numeración y no corresponden a las de este reto. Sus scripts describen el sistema de entonces y no están verificados contra el actual: un pedido ya no queda confirmado al crearlo ni descuenta stock.
 
@@ -477,12 +519,13 @@ También es necesario si el entorno se creó antes de este esquema de bases y ro
 | Colección de solicitudes | [requests/](requests/README.md) |
 | Librería de persistencia | [persistence-routing/README.md](persistence-routing/README.md) |
 | Servicio Go, datos de ejemplo, invocación gRPC y pruebas | [servicio-pagos/README.md](servicio-pagos/README.md) |
-| Evidencias de pruebas P01 y P08 | [docs/evidencias/P01/](docs/evidencias/P01/README.md) y [docs/evidencias/P08/](docs/evidencias/P08/README.md) |
+| Evidencias P01, P05, P07, P08, P09 y P10 | [docs/evidencias/](docs/evidencias/) |
 | Material de referencia | [Pruebas de replicación PostgreSQL](docs/referencia/pg-pruebas-replicacion.md) y [Replicación y sincronización en PostgreSQL](docs/referencia/replicacion-y-sincronizacion.md) |
 | Actividad anterior (plan, informe P01-P08, evidencias y scripts) | [actividad-anterior/](actividad-anterior/README.md) |
 | PDF, video y participación | Pendiente (issue #12) |
 
-Estos documentos describen el sistema implementado; las evidencias de las pruebas P01–P10 se agregarán en `docs/evidencias/` al ejecutarlas.
+Estos documentos describen el sistema implementado. Las evidencias de P01, P05, P07, P08,
+P09 y P10 ya están en `docs/evidencias/`; quedan pendientes las de P02, P03, P04 y P06 (#9).
 
 ### Colección de solicitudes
 

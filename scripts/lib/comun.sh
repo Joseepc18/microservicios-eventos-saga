@@ -70,10 +70,10 @@ http() {
     rm -f "$CUERPO"
     # Si falla la conexión, curl imprime igualmente "000 <tiempo>s".
     if [ -n "$datos" ]; then
-        curl -s -o "$CUERPO" -w '%{http_code} %{time_total}s' -X "$metodo" "$GATEWAY$ruta" \
+        curl -s --connect-timeout "${HTTP_CONNECT_TIMEOUT:-3}" --max-time "${HTTP_TIMEOUT:-40}" -o "$CUERPO" -w '%{http_code} %{time_total}s' -X "$metodo" "$GATEWAY$ruta" \
             -H "X-Request-Id: $rid" -H 'Content-Type: application/json' -d "$datos" || true
     else
-        curl -s -o "$CUERPO" -w '%{http_code} %{time_total}s' -X "$metodo" "$GATEWAY$ruta" \
+        curl -s --connect-timeout "${HTTP_CONNECT_TIMEOUT:-3}" --max-time "${HTTP_TIMEOUT:-40}" -o "$CUERPO" -w '%{http_code} %{time_total}s' -X "$metodo" "$GATEWAY$ruta" \
             -H "X-Request-Id: $rid" || true
     fi
 }

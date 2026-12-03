@@ -1,0 +1,1 @@
+{"timestamp":"2026-12-03T23:52:08.783598391Z","status":503,"error":"Service Unavailable","message":"El servicio de pagos no está disponible: sin respuesta en 2000 ms (timeout)","path":"/pedidos"}

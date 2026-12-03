@@ -1,0 +1,108 @@
+# P07 · Compensación tras rechazo del cobro
+# Ejecutado: 2026-12-03 23:48:45 UTC
+# Revisión: fddc80c
+# Proyecto Compose: issue10-p07-limpio
+# Ejecución: 1796341725-7643
+# Gateway: http://127.0.0.1:56080
+
+## 1. Precondiciones y datos propios
+
+SERVICE                STATUS
+api-gateway            Up 34 seconds (healthy)
+discovery-server       Up 51 seconds (healthy)
+primary                Up 51 seconds (healthy)
+rabbitmq               Up 51 seconds (healthy)
+replica1               Up 45 seconds (healthy)
+replica2               Up 44 seconds (healthy)
+servicio-pagos         Up 44 seconds (healthy)
+servicio-pedidos       Up 35 seconds (healthy)
+servicio-productos-1   Up 36 seconds (healthy)
+servicio-productos-2   Up 35 seconds (healthy)
+POST /api/productos -> 201 0.311559s, productoId=6
+$ [primary/pagos_db] INSERT INTO medio_pago (id, activo, limite_centavos, saldo_centavos, fallos_transitorios) VALUES ('mp-p07-1796341725-7643-sinsaldo', true, 1000000, 0, 0)
+INSERT 0 1
+
+## 2. Crear el pedido y esperar la compensación automática
+
+23:48:55 POST /api/pedidos [p07-crear-1796341725-7643] -> 202 1.126910s
+{"id":1,"productoId":6,"cantidad":2,"total":20.00,"medioPagoId":"mp-p07-1796341725-7643-sinsaldo","estado":"PENDIENTE","motivo":null,"correlationId":"74393976-b2aa-4ec5-8063-4b21929f8199","fecha":"2026-12-03T23:48:54.363928917Z"}
+[OK] HTTP de creación: 202
+[OK] Estado inicial de la Saga: PENDIENTE
+{"id":1,"productoId":6,"cantidad":2,"total":20.00,"medioPagoId":"mp-p07-1796341725-7643-sinsaldo","estado":"RECHAZADO","motivo":"Saldo insuficiente","correlationId":"74393976-b2aa-4ec5-8063-4b21929f8199","fecha":"2026-12-03T23:48:54.363929Z","historial":[{"estadoAnterior":null,"estado":"PENDIENTE","motivo":null,"fecha":"2026-12-03T23:48:55.071700Z"},{"estadoAnterior":"PENDIENTE","estado":"INVENTARIO_RESERVADO","motivo":null,"fecha":"2026-12-03T23:48:55.801320Z"},{"estadoAnterior":"INVENTARIO_RESERVADO","estado":"COMPENSANDO","motivo":"Saldo insuficiente","fecha":"2026-12-03T23:48:56.815448Z"},{"estadoAnterior":"COMPENSANDO","estado":"RECHAZADO","motivo":null,"fecha":"2026-12-03T23:48:57.753874Z"}]}
+[OK] Motivo final conservado: Saldo insuficiente
+[OK] Transiciones de compensación: ->PENDIENTE|PENDIENTE->INVENTARIO_RESERVADO|INVENTARIO_RESERVADO->COMPENSANDO|COMPENSANDO->RECHAZADO
+$ [primary/pedidos_db] SELECT pedido_id, estado_anterior, estado, motivo FROM pedido_transicion WHERE pedido_id=1 ORDER BY id
+ pedido_id |   estado_anterior    |        estado        |       motivo       
+-----------+----------------------+----------------------+--------------------
+         1 |                      | PENDIENTE            | 
+         1 | PENDIENTE            | INVENTARIO_RESERVADO | 
+         1 | INVENTARIO_RESERVADO | COMPENSANDO          | Saldo insuficiente
+         1 | COMPENSANDO          | RECHAZADO            | 
+(4 rows)
+
+
+## 3. Verificar los efectos y sus eventos persistidos
+
+[OK] Stock restituido: 100000
+[OK] Una sola reserva liberada: 1
+[OK] Saldo intacto: 0
+[OK] Un solo cobro rechazado: 1
+[OK] Comandos de reserva, cobro y compensación: inventario.comando.reservar|pago.comando.procesar|inventario.comando.liberar
+[OK] Eventos de inventario enviados: inventario.evento.reservado|inventario.evento.liberado
+[OK] Evento de pago enviado: pago.evento.rechazado
+[OK] Tres eventos procesados por pedidos: 3
+[OK] Dos comandos procesados por inventario: 2
+[OK] Un comando procesado por pagos: 1
+$ [primary/productos_db] SELECT pedido_id, producto_id, cantidad, estado FROM reserva_inventario WHERE pedido_id=1
+ pedido_id | producto_id | cantidad |  estado  
+-----------+-------------+----------+----------
+         1 |           6 |        2 | LIBERADA
+(1 row)
+
+$ [primary/pagos_db] SELECT pedido_id, estado, motivo, monto_centavos FROM cobro WHERE pedido_id=1
+ pedido_id |  estado   |       motivo       | monto_centavos 
+-----------+-----------+--------------------+----------------
+         1 | RECHAZADO | Saldo insuficiente |           2000
+(1 row)
+
+$ [primary/pagos_db] SELECT id, saldo_centavos FROM medio_pago WHERE id='mp-p07-1796341725-7643-sinsaldo'
+               id                | saldo_centavos 
+---------------------------------+----------------
+ mp-p07-1796341725-7643-sinsaldo |              0
+(1 row)
+
+$ [primary/pedidos_db] SELECT tipo, event_id, enviado_en FROM outbox WHERE correlation_id='74393976-b2aa-4ec5-8063-4b21929f8199' ORDER BY id
+            tipo             |               event_id               |          enviado_en           
+-----------------------------+--------------------------------------+-------------------------------
+ inventario.comando.reservar | a2499b7e-f133-4327-ac74-1878f797fe83 | 2026-12-03 23:48:55.53758+00
+ pago.comando.procesar       | 4aba92f8-ece4-4399-ac48-66582b18e2bc | 2026-12-03 23:48:56.547642+00
+ inventario.comando.liberar  | 24a8f521-eeed-416e-9b66-2d8c2abf4354 | 2026-12-03 23:48:57.559264+00
+(3 rows)
+
+$ [primary/productos_db] SELECT tipo, event_id, enviado_en FROM outbox WHERE correlation_id='74393976-b2aa-4ec5-8063-4b21929f8199' ORDER BY id
+            tipo             |               event_id               |          enviado_en           
+-----------------------------+--------------------------------------+-------------------------------
+ inventario.evento.reservado | bd2d18dc-24fa-4435-a637-21cc5e019bf9 | 2026-12-03 23:48:55.730508+00
+ inventario.evento.liberado  | 2e651c19-b21f-43d3-b681-8e3c41deba84 | 2026-12-03 23:48:57.746562+00
+(2 rows)
+
+$ [primary/pagos_db] SELECT tipo, event_id, enviado_en FROM outbox WHERE correlation_id='74393976-b2aa-4ec5-8063-4b21929f8199' ORDER BY id
+         tipo          |               event_id               |          enviado_en           
+-----------------------+--------------------------------------+-------------------------------
+ pago.evento.rechazado | ed5d5f64-6ee9-4eb6-89fe-4befbf2fec2a | 2026-12-03 23:48:56.805411+00
+(1 row)
+
+
+## 4. Trazas reales de validación, reserva y liberación
+
+[OK] Go aceptó el medio sin saldo en gRPC: si
+[OK] Java usó la respuesta gRPC válida: si
+[OK] Una reserva en logs: 1
+[OK] Una liberación en logs: 1
+
+## Resultado
+
+Esperado: El medio activo sin saldo supera gRPC; el cobro se rechaza, la reserva se libera y el pedido termina RECHAZADO con stock y saldo intactos.
+Obtenido: pedidoId=1, estado=RECHAZADO, motivo=Saldo insuficiente, reserva=LIBERADA, stock=100000, saldo_centavos=0; comprobaciones fallidas=0.
+Logs correlacionados: docs/evidencias/P07/logs-saga.txt
+Conclusión: P07 OK. El rechazo de negocio ejecuta la compensación y deja las tres bases en un estado coherente.
