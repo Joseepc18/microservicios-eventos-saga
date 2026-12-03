@@ -1,6 +1,8 @@
 * text=auto
 # Los scripts se ejecutan dentro de contenedores Linux: deben conservar fin de línea LF.
 *.sh text eol=lf
+# Las migraciones de Go se verifican por checksum: mismos bytes en Windows y Linux.
+servicio-pagos/**/*.sql text eol=lf
 
 # Maven Wrapper: el script POSIX necesita LF y el de Windows CRLF.
 mvnw text eol=lf

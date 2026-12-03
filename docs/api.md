@@ -120,7 +120,7 @@ Como las réplicas se actualizan con un pequeño retraso, un `GET` inmediatament
 
 Registro de pedidos y **orquestador de la Saga** ([diseño](diseno-eventos.md)). Para crear un pedido consulta el precio en `servicio-productos` por su nombre lógico de Eureka (`http://servicio-productos`, resuelto por Spring Cloud LoadBalancer); el resto del proceso avanza por mensajes de RabbitMQ.
 
-> **Estado actual:** `servicio-productos` ya procesa `inventario.comandos`, pero todavía no existe `servicio-pagos` (issue #7). Por eso **un pedido nuevo con stock suficiente avanza automáticamente a `INVENTARIO_RESERVADO`** (y sin stock pasa a `RECHAZADO`): el comando `pago.comando.procesar` espera en la cola `pagos.comandos`. El resto del flujo se puede completar [publicando a mano los eventos de pago](#publicar-a-mano-los-eventos-de-respuesta).
+> **Estado actual:** los tres participantes de la Saga (`servicio-pedidos`, `servicio-productos` y `servicio-pagos`) ya procesan comandos y eventos por RabbitMQ (#3, #5, #6 y #7), por lo que un pedido nuevo recorre automáticamente el flujo completo (reserva, cobro y compensación). Solo falta integrar la llamada gRPC de validación del medio de pago desde `servicio-pedidos` (#4). La [API gRPC de pagos y sus comandos](../servicio-pagos/README.md#invocar-grpc-y-reproducir-los-rechazos) se puede probar por separado.
 
 | Desde | Base |
 |---|---|
@@ -236,9 +236,14 @@ En la interfaz de administración (http://127.0.0.1:15672): **Exchanges → `sag
 }
 ```
 
-- Éxito: `servicio-productos` ya publica `inventario.evento.reservado`; basta publicar `pago.evento.aprobado` (con `"cobroId"`).
-- Compensación: tras la reserva automática, publicar `pago.evento.rechazado` (con `"motivo"` en `datos`); `servicio-pedidos` emite `inventario.comando.liberar` y `servicio-productos` repone el stock y responde `inventario.evento.liberado` automáticamente.
-- Sin stock: ocurre automáticamente al crear un pedido por encima del stock disponible (`inventario.evento.rechazado`).
+- Éxito con `mp-demo-1`: ocurre automáticamente (`PENDIENTE` → `INVENTARIO_RESERVADO` → `CONFIRMADO`).
+- Compensación con `mp-sin-saldo`: ocurre automáticamente (`PENDIENTE` → `INVENTARIO_RESERVADO` → `COMPENSANDO` → `RECHAZADO`, reponiendo el stock).
+- Sin stock: ocurre automáticamente al crear un pedido por encima del stock disponible (`PENDIENTE` → `RECHAZADO`).
+- Esta publicación manual sigue siendo útil para probar duplicados (reutilizando un `eventId`) o mensajes mal formados hacia la DLQ.
+
+Con `mp-fallo-transitorio`, el cobro falla dos veces y el tercer intento se aprueba, tras dos
+esperas de 5 s. Estos eventos de inventario solo simulan al participante pendiente: no reservan
+ni liberan stock. Los cobros de pagos sí son reales dentro del simulador y descuentan el saldo.
 
 ### Timeouts y reintentos HTTP
 
