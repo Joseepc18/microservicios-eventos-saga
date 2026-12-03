@@ -19,7 +19,7 @@ public interface ProductoRepository extends JpaRepository<Producto, Long> {
     int descontarStock(@Param("id") Long id, @Param("cantidad") int cantidad);
 
     /**
-     * Repone stock en una sola sentencia atómica (por ejemplo, al cancelar un pedido): suma sobre
+     * Repone stock en una sola sentencia atómica (al liberar una reserva en la Saga): suma sobre
      * el valor actual, así que no pisa los descuentos que hagan otras instancias a la vez.
      *
      * @return filas afectadas (0 si el producto no existe)

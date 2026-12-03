@@ -2,6 +2,7 @@ package ec.edu.upse.distribuidas.servicioproductos.web;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -15,7 +16,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import ec.edu.upse.distribuidas.servicioproductos.dominio.Producto;
 import ec.edu.upse.distribuidas.servicioproductos.excepcion.ProductoNoEncontradoException;
-import ec.edu.upse.distribuidas.servicioproductos.excepcion.StockInsuficienteException;
 import ec.edu.upse.distribuidas.servicioproductos.servicio.ProductoService;
 import java.math.BigDecimal;
 import java.util.List;
@@ -23,6 +23,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
@@ -126,54 +127,22 @@ class ProductoControllerTests {
     }
 
     @Test
-    void descontarStockDevuelveProductoActualizado() throws Exception {
-        when(servicio.descontarStock(1L, 5)).thenReturn(new Producto("Cable HDMI", null, new BigDecimal("8.50"), 25));
+    void eliminarConReservasAsociadasDevuelve409() throws Exception {
+        doThrow(new DataIntegrityViolationException("fk")).when(servicio).eliminar(1L);
 
-        mvc.perform(patch("/productos/1/stock").contentType(MediaType.APPLICATION_JSON).content("{\"cantidad\":5}"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.stock").value(25));
-    }
-
-    @Test
-    void descontarStockInsuficienteDevuelve409() throws Exception {
-        when(servicio.descontarStock(1L, 500)).thenThrow(new StockInsuficienteException(1L, 500));
-
-        mvc.perform(patch("/productos/1/stock").contentType(MediaType.APPLICATION_JSON).content("{\"cantidad\":500}"))
+        mvc.perform(delete("/productos/1"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.status").value(409))
                 .andExpect(header().string("X-Instance-Id", "test-1"));
     }
 
     @Test
-    void reponerStockDevuelveProductoActualizado() throws Exception {
-        when(servicio.reponerStock(1L, 3)).thenReturn(new Producto("Cable HDMI", null, new BigDecimal("8.50"), 33));
-
-        mvc.perform(patch("/productos/1/stock/reponer").contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"cantidad\":3}"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.stock").value(33));
-    }
-
-    @Test
-    void reponerStockDeProductoInexistenteDevuelve404() throws Exception {
-        when(servicio.reponerStock(9L, 1)).thenThrow(new ProductoNoEncontradoException(9L));
-
-        mvc.perform(patch("/productos/9/stock/reponer").contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"cantidad\":1}"))
+    void endpointsDeStockRetiradosDevuelven404() throws Exception {
+        mvc.perform(patch("/productos/1/stock").contentType(MediaType.APPLICATION_JSON).content("{\"cantidad\":5}"))
                 .andExpect(status().isNotFound());
-    }
-
-    @Test
-    void reponerStockConCantidadInvalidaDevuelve400() throws Exception {
         mvc.perform(patch("/productos/1/stock/reponer").contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"cantidad\":0}"))
-                .andExpect(status().isBadRequest());
-    }
-
-    @Test
-    void descontarStockConCantidadInvalidaDevuelve400() throws Exception {
-        mvc.perform(patch("/productos/1/stock").contentType(MediaType.APPLICATION_JSON).content("{\"cantidad\":0}"))
-                .andExpect(status().isBadRequest());
+                        .content("{\"cantidad\":5}"))
+                .andExpect(status().isNotFound());
     }
 
     @Test

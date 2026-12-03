@@ -1,12 +1,12 @@
 package ec.edu.upse.distribuidas.servicioproductos.web;
 
 import ec.edu.upse.distribuidas.servicioproductos.excepcion.ProductoNoEncontradoException;
-import ec.edu.upse.distribuidas.servicioproductos.excepcion.StockInsuficienteException;
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.Instant;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -34,9 +34,9 @@ public class ManejadorErrores {
         return responder(HttpStatus.NOT_FOUND, "Recurso no encontrado", req);
     }
 
-    @ExceptionHandler(StockInsuficienteException.class)
-    public ResponseEntity<ErrorResponse> conflicto(StockInsuficienteException ex, HttpServletRequest req) {
-        return responder(HttpStatus.CONFLICT, ex.getMessage(), req);
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    public ResponseEntity<ErrorResponse> conflictoIntegridad(HttpServletRequest req) {
+        return responder(HttpStatus.CONFLICT, "El producto tiene reservas asociadas y no puede eliminarse", req);
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)

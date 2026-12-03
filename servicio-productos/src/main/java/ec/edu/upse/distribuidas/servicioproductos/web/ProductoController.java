@@ -7,7 +7,6 @@ import java.util.List;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -50,17 +49,5 @@ public class ProductoController {
     public ResponseEntity<Void> eliminar(@PathVariable Long id) {
         servicio.eliminar(id);
         return ResponseEntity.noContent().build();
-    }
-
-    /** Descuenta stock (lo usa servicio-pedidos). 409 si el stock es insuficiente. */
-    @PatchMapping("/{id}/stock")
-    public ProductoResponse descontarStock(@PathVariable Long id, @Valid @RequestBody StockRequest datos) {
-        return ProductoResponse.de(servicio.descontarStock(id, datos.cantidad()));
-    }
-
-    /** Repone stock (lo usa servicio-pedidos al cancelar un pedido). 404 si el producto no existe. */
-    @PatchMapping("/{id}/stock/reponer")
-    public ProductoResponse reponerStock(@PathVariable Long id, @Valid @RequestBody StockRequest datos) {
-        return ProductoResponse.de(servicio.reponerStock(id, datos.cantidad()));
     }
 }
