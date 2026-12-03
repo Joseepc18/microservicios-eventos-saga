@@ -31,6 +31,10 @@ flowchart LR
         rabbit["rabbitmq<br/>AMQP host 5672<br/>administración host 15672"]
     end
 
+    pagos["servicio-pagos (Go)<br/>gRPC host 9090<br/>red_datos y red_mensajeria"]
+    cliente -->|"gRPC de validación"| pagos
+    pagos -->|"pagos_db, primario"| primary
+
     cliente -->|"HTTP /api/**"| gw
     gw -->|"lb://servicio-productos"| prod1
     gw -->|"lb://servicio-productos"| prod2
@@ -54,7 +58,7 @@ Cómo leerlo:
 - **Líneas punteadas:** descubrimiento. Cada aplicación se registra en Eureka y envía un latido cada 5 s. El Gateway y `servicio-pedidos` copian el registro cada 5 s y eligen la instancia con su copia local, por lo que Eureka no está en el camino de cada solicitud.
 - **Líneas gruesas:** escrituras y lecturas críticas, que van al primario.
 - **Líneas finas hacia las réplicas:** lecturas ordinarias (`@Transactional(readOnly = true)`), repartidas por turnos entre `replica1` y `replica2`. Si ninguna réplica está apta, el módulo las degrada al primario.
-- **Redes:** el Gateway y Eureka solo están en `red_app`; PostgreSQL solo en `red_datos`; RabbitMQ solo en `red_mensajeria`; los servicios de negocio están en las tres. Por eso el Gateway no puede llegar a la base de datos ni al broker.
+- **Redes:** el Gateway y Eureka solo están en `red_app`; PostgreSQL solo en `red_datos`; RabbitMQ solo en `red_mensajeria`; los servicios Java de negocio están en las tres. Pagos está en datos y mensajería, sin Eureka. El Gateway no puede llegar a la base de datos ni al broker.
 - **RabbitMQ:** por ahora solo `servicio-pedidos` publica y consume.
 - **Puertos:** los números "host" son los publicados en la máquina del usuario (los de las aplicaciones y RabbitMQ se cambian en `.env`; los de PostgreSQL están fijos en `docker-compose.yml`). Dentro de Compose, cada contenedor usa su puerto interno (el mismo número en las aplicaciones y `5432` en los tres nodos de PostgreSQL).
 
@@ -65,6 +69,7 @@ Cómo leerlo:
 | servicio-productos, instancia 1 | `servicio-productos-1` | 8081 (`PRODUCTOS_1_PORT`) | 8081 |
 | servicio-productos, instancia 2 | `servicio-productos-2` | 8082 (`PRODUCTOS_2_PORT`) | 8082 |
 | servicio-pedidos | `servicio-pedidos` | 8083 (`PEDIDOS_PORT`) | 8083 |
+| servicio-pagos (Go/gRPC) | `servicio-pagos` | 9090 (`PAGOS_GRPC_PORT`) | 9090 |
 | PostgreSQL primario | `primary` | 5432 | 5432 |
 | PostgreSQL réplica 1 | `replica1` | 5433 | 5432 |
 | PostgreSQL réplica 2 | `replica2` | 5434 | 5432 |
@@ -101,7 +106,7 @@ sequenceDiagram
     participant PR as servicio-productos
     participant DBP as primary (pedidos_db)
     participant MQ as rabbitmq
-    participant PG as servicio-pagos (pendiente)
+    participant PG as servicio-pagos (cobros pendientes)
 
     C->>GW: POST /api/pedidos con productoId, cantidad y medioPagoId
     GW->>PE: POST /pedidos (lb://servicio-pedidos, sin el prefijo /api)

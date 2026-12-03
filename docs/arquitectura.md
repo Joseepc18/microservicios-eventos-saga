@@ -10,6 +10,7 @@
 | `api-gateway` (Spring Cloud Gateway) | 1 | Punto de entrada HTTP y enrutamiento `lb://` |
 | `servicio-productos` | 2 instancias | Catálogo e inventario de productos |
 | `servicio-pedidos` | 1 instancia | Registro de pedidos y orquestación de la Saga |
+| `servicio-pagos` (Go) | 1 instancia | Persistencia de medios de pago y validación gRPC |
 | PostgreSQL primario | 1 | Recibe todas las escrituras |
 | PostgreSQL réplicas | 2 | Atienden las lecturas ordinarias |
 | RabbitMQ | 1 | Broker de los mensajes de la Saga |
@@ -19,7 +20,7 @@ Eureka administra el descubrimiento de microservicios. No administra las réplic
 ## Decisiones de diseño
 
 1. **Dominio:** pedidos y productos. `servicio-pedidos` necesita el precio de `servicio-productos` (REST, por nombre lógico) y coordina con él la reserva de inventario (mensajería).
-2. **Base de datos por servicio:** un único clúster PostgreSQL (1 primario + 2 réplicas) con una base lógica por servicio: `productos_db`, `pedidos_db` y `pagos_db` (esta última, creada para `servicio-pagos`, que todavía no existe). Ningún servicio consulta las tablas de otro.
+2. **Base de datos por servicio:** un único clúster PostgreSQL (1 primario + 2 réplicas) con una base lógica por servicio: `productos_db`, `pedidos_db` y `pagos_db`. Ningún servicio consulta las tablas de otro. Pagos usa el rol `pagos_app` y consulta el primario para validar.
 3. **Enrutamiento de persistencia:** módulo común con `AbstractRoutingDataSource`. Escrituras al primario; lecturas ordinarias repartidas entre réplicas saludables; lecturas críticas posteriores a una escritura dirigidas al primario.
 4. **Sin failover automático** del primario ni transacciones distribuidas (fuera del alcance de la actividad anterior).
 5. **Stack:** Java 21, Spring Boot 3.x, Spring Cloud, Maven multi-módulo.
@@ -92,7 +93,7 @@ Un único clúster PostgreSQL 17: el primario (`primary`) y dos réplicas físic
 |---|---|---|---|
 | `productos_db` | `productos_app` | `servicio-productos` | `PRODUCTOS_DB_PASSWORD` |
 | `pedidos_db` | `pedidos_app` | `servicio-pedidos` | `PEDIDOS_DB_PASSWORD` |
-| `pagos_db` | `pagos_app` | `servicio-pagos` (todavía no implementado) | `PAGOS_DB_PASSWORD` |
+| `pagos_db` | `pagos_app` | `servicio-pagos` (Go/gRPC) | `PAGOS_DB_PASSWORD` |
 | `laboratorio` | `admin` (superusuario, `POSTGRES_USER`) | Administración y pruebas manuales | `POSTGRES_PASSWORD` |
 | — | `replicator` (solo `REPLICATION`) | Réplicas (`pg_basebackup` y streaming) | `REPLICATION_PASSWORD` |
 
@@ -164,6 +165,19 @@ docker compose down -v
 docker compose up -d --build --wait
 ```
 
+## Servicio de pagos (Go / gRPC)
+
+`servicio-pagos:9090` expone `ValidarMedioPago` sobre HTTP/2 sin TLS. Se localiza por DNS
+de Compose, sin Eureka, y se conecta solo a `red_datos` y `red_mensajeria`. El cliente de
+pedidos se integrará en #4; los cobros por RabbitMQ, en #7.
+
+El servicio aplica migraciones SQL embebidas en `pagos_db`, con historial, checksum y bloqueo
+transaccional. Crea `medio_pago` y cuatro ejemplos: válido, inactivo, sin saldo y con dos
+fallos transitorios de cobro configurados. Solo comprueba existencia, estado activo y límite;
+no consume saldo ni fallos. Cada consulta tiene timeout de 1 s y respeta el deadline del cliente.
+El healthcheck usa `grpc.health.v1.Health/Check` y comprueba PostgreSQL, sin depender de RabbitMQ.
+[Datos, rechazos reproducibles y pruebas](../servicio-pagos/README.md).
+
 ## RabbitMQ
 
 Compose levanta un nodo `rabbitmq` (imagen `rabbitmq:4.4-management`) para la mensajería del [diseño](diseno-eventos.md). `servicio-pedidos` declara la topología completa (exchanges `saga.exchange` y `saga.dlx`, y cada cola con su `.retry` y su `.dlq`), publica sus comandos desde el outbox y consume `pedidos.eventos`. `servicio-productos` y `servicio-pagos` todavía no consumen sus colas, así que los comandos esperan en ellas.
@@ -183,6 +197,7 @@ Compose levanta un nodo `rabbitmq` (imagen `rabbitmq:4.4-management`) para la me
 | servicio-productos (instancia 1) | 8081 |
 | servicio-productos (instancia 2) | 8082 |
 | servicio-pedidos | 8083 |
+| servicio-pagos (gRPC) | 9090 (interno `servicio-pagos:9090`) |
 | PostgreSQL primario | 5432 (interno `primary:5432`) |
 | PostgreSQL réplica 1 | 5433 (interno `replica1:5432`) |
 | PostgreSQL réplica 2 | 5434 (interno `replica2:5432`) |
@@ -194,10 +209,13 @@ Compose levanta un nodo `rabbitmq` (imagen `rabbitmq:4.4-management`) para la me
 | Red | Quién está conectado | Para qué |
 |---|---|---|
 | `red_app` | `api-gateway`, `discovery-server`, `servicio-productos-1`, `servicio-productos-2`, `servicio-pedidos` | Tráfico HTTP: Gateway a servicios, servicios a Eureka y `servicio-pedidos` a `servicio-productos` |
-| `red_datos` | `servicio-productos-1`, `servicio-productos-2`, `servicio-pedidos`, `primary`, `replica1`, `replica2` | Tráfico hacia PostgreSQL y replicación entre el primario y las réplicas |
-| `red_mensajeria` | `servicio-productos-1`, `servicio-productos-2`, `servicio-pedidos`, `rabbitmq` | Tráfico AMQP |
+| `red_datos` | `servicio-productos-1`, `servicio-productos-2`, `servicio-pedidos`, `servicio-pagos`, `primary`, `replica1`, `replica2` | Tráfico hacia PostgreSQL y replicación entre el primario y las réplicas |
+| `red_mensajeria` | `servicio-productos-1`, `servicio-productos-2`, `servicio-pedidos`, `servicio-pagos`, `rabbitmq` | Tráfico AMQP y acceso futuro de pedidos al gRPC de pagos |
 
-Los tres contenedores de servicios de negocio están en las tres redes. El Gateway y Eureka solo están en `red_app`: no pueden llegar a la base de datos ni al broker. Cada servicio anuncia en Eureka su nombre de servicio de Compose (`EUREKA_INSTANCE_HOSTNAME`) y no una IP, porque un contenedor con varias redes tiene varias IP y la elegida podría ser inalcanzable para el Gateway.
+Los tres contenedores Java de negocio están en las tres redes; pagos solo está en las redes
+de datos y mensajería. El Gateway y Eureka solo están en `red_app`: no pueden llegar a la base
+de datos ni al broker. Cada cliente Java de Eureka anuncia su nombre de servicio de Compose
+(`EUREKA_INSTANCE_HOSTNAME`), no una IP. Pagos no se registra en Eureka.
 
 ## Diagrama
 
