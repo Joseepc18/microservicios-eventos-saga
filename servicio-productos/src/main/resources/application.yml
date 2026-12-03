@@ -8,6 +8,14 @@ spring:
       ddl-auto: validate
   flyway:
     enabled: true
+  rabbitmq:
+    # Cada publicación espera la confirmación del broker y un mensaje sin ruta se devuelve
+    # (mandatory): el outbox solo marca como enviado lo que llegó a una cola.
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    connection-timeout: 5s
+    template:
+      mandatory: true
 
 # Enrutamiento de persistencia (módulo persistence-routing): escrituras al primario y lecturas
 # readOnly repartidas entre las réplicas. Las réplicas se declaran por variables de entorno
@@ -50,7 +58,19 @@ management:
     rabbit:
       enabled: false
 
-# El identificador de correlación (X-Request-Id) aparece en cada línea de log.
+# Transactional Outbox: cada cuánto se publican los pendientes, cuántos por pasada y cuánto se
+# espera la confirmación del broker.
+saga:
+  outbox:
+    intervalo: 1s
+    lote: 20
+    espera-confirmacion: 5s
+  reintento:
+    # Si no se puede publicar en la cola .retry, cuánto se espera antes de reencolar el original.
+    pausa-sin-publicar: 5s
+
+# El X-Request-Id de las solicitudes HTTP y, al tratar mensajes, el correlationId y el eventId
+# aparecen en cada línea de log.
 logging:
   pattern:
-    level: "%5p [%X{requestId:-}]"
+    level: "%5p [%X{requestId:-}]%X{mensaje:-}"
