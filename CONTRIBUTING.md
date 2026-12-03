@@ -26,5 +26,5 @@ Tipos habituales: `feat`, `fix`, `docs`, `test`, `refactor`, `chore`.
 - Los scripts `.sh` deben mantener fin de línea LF (ya configurado en `.gitattributes`).
 - Cada servicio accede únicamente a su propia base de datos; no se consultan tablas de otro servicio.
 - Las rutas HTTP entre servicios Java usan nombres lógicos de Eureka, nunca URLs fijas.
-  `servicio-pagos` (Go) no se registra en Eureka: gRPC usa el DNS de Compose `servicio-pagos:9090`.
+  `servicio-pagos` (Go) no se registra en Eureka: gRPC usa el DNS de Compose `servicio-pagos:9090` ([diseño](docs/diseno-eventos.md#6-infraestructura)).
 - La evidencia de cada prueba (P01–P10) se registra en `docs/evidencias/`.

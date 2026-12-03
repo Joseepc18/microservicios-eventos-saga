@@ -6,7 +6,7 @@ Reto para evolucionar un sistema de microservicios hacia una arquitectura orient
 
 El punto de partida es un sistema de microservicios en Spring Boot con descubrimiento dinámico (Eureka), un único punto de entrada con balanceo de carga (Spring Cloud Gateway) y una capa PostgreSQL con un nodo primario y dos réplicas de lectura. Todo se levanta con Docker Compose.
 
-> **Estado:** están implementadas la infraestructura, la Saga con Outbox y consumo idempotente de **`servicio-pedidos`**, la reserva y liberación de inventario por mensajería en **`servicio-productos`** (#5) y **`servicio-pagos` en Go con validación gRPC y cobros por mensajería, Outbox e idempotencia** (#6 y #7). **Todavía falta** la llamada gRPC de validación del medio de pago desde `servicio-pedidos` (#4). El flujo asíncrono completo de la Saga ya funciona de extremo a extremo (reserva, cobro y compensación). El sistema base se construyó en la [actividad anterior](actividad-anterior/README.md) y el diseño de la evolución está en [docs/diseno-eventos.md](docs/diseno-eventos.md).
+> **Estado:** está implementada toda la arquitectura del reto: infraestructura (RabbitMQ, `pagos_db`, Spring AMQP), **`servicio-pedidos`** (validación gRPC del medio de pago, Saga orquestada, Transactional Outbox y consumo idempotente), **`servicio-productos`** (reserva y liberación de inventario por mensajería) y **`servicio-pagos`** en Go (validación gRPC y cobros por mensajería, Outbox e idempotencia). Un pedido nuevo valida el medio de pago por gRPC y recorre automáticamente toda la Saga (reserva, cobro y compensación). Solo faltan los scripts y evidencias de P01–P10 (#8–#10) y los entregables finales (#12). El sistema base se construyó en la [actividad anterior](actividad-anterior/README.md) y el diseño de la evolución está en [docs/diseno-eventos.md](docs/diseno-eventos.md).
 
 ## Equipo
 
@@ -21,7 +21,7 @@ El punto de partida es un sistema de microservicios en Spring Boot con descubrim
 El dominio es un catálogo de productos con pedidos:
 
 - **`servicio-productos`** (dos instancias idénticas) administra el catálogo y reserva o libera inventario por mensajería como participante de la Saga.
-- **`servicio-pedidos`** registra pedidos y orquesta la Saga. Para crear uno consulta el precio en `servicio-productos` por su nombre lógico de Eureka, sin URLs fijas; la reserva, el cobro y la liberación viajan como mensajes y se publican con Transactional Outbox.
+- **`servicio-pedidos`** registra pedidos y orquesta la Saga. Para crear uno consulta el precio en `servicio-productos` por su nombre lógico de Eureka, sin URLs fijas, y valida el medio de pago contra `servicio-pagos` por gRPC (deadline de 2 s); la reserva, el cobro y la liberación viajan como mensajes y se publican con Transactional Outbox.
 - **`api-gateway`** es el único punto de entrada (`/api/productos/**` y `/api/pedidos/**`). Reparte las solicitudes por turnos entre las instancias registradas en Eureka y reintenta los `GET` ante una instancia caída.
 - **`discovery-server`** (Eureka) mantiene el registro de instancias. Sus tiempos están ajustados para que la caída de una instancia se note en segundos.
 - **`servicio-pagos`** (Go) valida medios de pago por gRPC y procesa cobros por RabbitMQ, con protección contra duplicados, Outbox, reintentos y DLQ. La validación no descuenta saldo; el cobro sí lo comprueba y descuenta al aprobar. Usa `pagos_db` con `pagos_app`, se localiza por DNS de Compose (`servicio-pagos:9090`) y no se registra en Eureka. [Comandos y pruebas](servicio-pagos/README.md).
@@ -59,7 +59,6 @@ flowchart LR
     end
 
     pagos["servicio-pagos (Go)<br/>gRPC host 9090<br/>red_datos y red_mensajeria"]
-    cliente -->|"gRPC de validación"| pagos
     pagos -->|"pagos_db, primario"| primary
     pagos <-->|"comandos de cobro y resultados"| rabbit
 
@@ -69,6 +68,7 @@ flowchart LR
     gw -->|"lb://servicio-pedidos"| ped
     ped -->|"por nombre lógico"| prod1
     ped -->|"por nombre lógico"| prod2
+    ped -->|"ValidarMedioPago (gRPC)"| pagos
     ped <-->|"mensajes de la Saga"| rabbit
     prod1 <-->|"inventario.comandos / eventos"| rabbit
     prod2 <-->|"inventario.comandos / eventos"| rabbit
@@ -117,7 +117,7 @@ Dentro de la red de Compose cada contenedor usa su puerto interno (el mismo núm
 ├── requests/            Colección de solicitudes HTTP (.http)
 ├── scripts/             Funciones comunes de los scripts de pruebas (lib/)
 ├── persistence-routing/ Librería compartida de enrutamiento de lecturas y escrituras
-├── proto/               Contrato gRPC, usado para generar el servidor Go
+├── proto/               Contrato gRPC con servicio-pagos (genera el cliente Java y el servidor Go)
 ├── discovery-server/    Eureka Server
 ├── api-gateway/         Spring Cloud Gateway
 ├── servicio-productos/  Microservicio de catálogo e inventario
@@ -153,6 +153,7 @@ Para levantar el sistema no hace falta Java ni Maven en el equipo: las imágenes
 | PostgreSQL | 17 (imagen `postgres:17`) |
 | RabbitMQ | 4.4 (imagen `rabbitmq:4.4-management`) |
 | Spring AMQP | Gestionada por Spring Boot (`spring-boot-starter-amqp`) |
+| gRPC (Java) | 1.86.0, con Protocol Buffers 3.25.9 |
 | Flyway | Gestionada por Spring Boot (crea el esquema y carga los datos de ejemplo) |
 | Go / gRPC-Go / protobuf-Go / pgx | 1.27 / 1.85.0 / 1.36.12 / 5.11.0 |
 | Cliente AMQP de Go | `rabbitmq/amqp091-go` 1.17.0 |
@@ -205,6 +206,14 @@ Las bases y los roles tienen nombre fijo y los crea [`database/primary-init.sh`]
 | `RABBITMQ_PASSWORD` | `cambiar_clave_rabbitmq` | Clave de ese usuario. **Reemplazar** |
 
 La interfaz de administración está en http://127.0.0.1:15672 y se entra con esas credenciales. Los servicios Java las reciben como `SPRING_RABBITMQ_HOST`, `SPRING_RABBITMQ_USERNAME` y `SPRING_RABBITMQ_PASSWORD` (ver `docker-compose.yml`). Igual que en PostgreSQL, el usuario se crea solo con el volumen vacío.
+
+### Validación del medio de pago (gRPC)
+
+| Variable | Valor del ejemplo | Qué es |
+|---|---|---|
+| `PAGOS_GRPC_DIRECCION` | `servicio-pagos:9090` | Host y puerto gRPC donde `servicio-pedidos` valida el medio de pago. Es una dirección interna de la red de Compose, no un puerto publicado en el host |
+
+Si la variable no está en `.env`, se usa ese mismo valor. El deadline (2 s, `pagos.client.deadline`) está en el `application.yml` de `servicio-pedidos`.
 
 ### Puertos publicados en el host
 
@@ -267,7 +276,8 @@ Todo el tráfico normal pasa por el Gateway (puerto 8080). La primera solicitud 
 # Catálogo de ejemplo. El header X-Instance-Id indica qué instancia respondió
 curl -i http://127.0.0.1:8080/api/productos
 
-# Crear un pedido de 2 unidades del producto 1: responde 202 con el pedido en estado PENDIENTE
+# Crear un pedido de 2 unidades del producto 1: valida el medio de pago por gRPC (422 si no sirve,
+# 503 si pagos no responde) y responde 202 con el pedido PENDIENTE; la Saga avanza hasta CONFIRMADO.
 curl -i -X POST http://127.0.0.1:8080/api/pedidos \
   -H "Content-Type: application/json" \
   -d '{"productoId":1,"cantidad":2,"medioPagoId":"mp-demo-1"}'
@@ -309,7 +319,7 @@ No hay que cargar nada a mano.
 | 4 | Monitor 24 pulgadas | 139.99 | 40 |
 | 5 | Auriculares | 29.75 | 100 |
 
-**Pedidos.** La tabla `pedido` (la crea [`V1__crear_tabla_pedido.sql`](servicio-pedidos/src/main/resources/db/migration/V1__crear_tabla_pedido.sql)) empieza vacía; los pedidos se crean con `POST /api/pedidos`. [`V2__saga_orquestada.sql`](servicio-pedidos/src/main/resources/db/migration/V2__saga_orquestada.sql) agrega los datos de la Saga, el historial, el outbox y el registro de mensajes procesados; se aplica sola sobre una base existente.
+**Pedidos.** La tabla `pedido` (la crea [`V1__crear_tabla_pedido.sql`](servicio-pedidos/src/main/resources/db/migration/V1__crear_tabla_pedido.sql)) empieza vacía; los pedidos se crean con `POST /api/pedidos`, que valida el medio de pago contra `servicio-pagos`. [`V2__saga_orquestada.sql`](servicio-pedidos/src/main/resources/db/migration/V2__saga_orquestada.sql) agrega los datos de la Saga, el historial, el outbox y el registro de mensajes procesados; se aplica sola sobre una base existente.
 
 **Bases de datos.** Para consultar a mano (dentro del contenedor, `psql` no pide clave):
 
@@ -330,6 +340,8 @@ Solo hace falta Java 21. Las pruebas no usan Docker ni PostgreSQL. Desde la raí
 ```
 
 En PowerShell o CMD: `.\mvnw.cmd -B clean verify`. Compila los cinco módulos y ejecuta sus pruebas. La primera vez descarga Maven automáticamente.
+
+En `servicio-pedidos`, Maven genera el cliente gRPC a partir de [`proto/`](proto/pagos/v1/pagos.proto) y descarga `protoc` según el sistema operativo: no hay que instalarlo. El código generado queda en `target/generated-sources/protobuf` y no se versiona; si el editor no encuentra el paquete `ec.edu.upse.distribuidas.pagos.v1`, compile una vez con Maven y recargue el proyecto.
 
 Compilar o ejecutar un solo módulo, o construir su imagen (el contexto de build es la raíz):
 
@@ -365,6 +377,16 @@ docker compose restart servicio-pedidos      # reiniciar un servicio
 - Los contenedores no tienen reinicio automático: una instancia caída hay que iniciarla con `docker compose start`.
 - Si `servicio-productos` no tiene ninguna instancia registrada, `servicio-pedidos` responde `503` al crear pedidos.
 
+### servicio-pagos
+
+```bash
+docker compose stop servicio-pagos     # POST /pedidos responde 503 sin crear nada
+docker compose start servicio-pagos    # se recupera sin reiniciar servicio-pedidos
+docker compose ps                      # servicio-pagos debe figurar (healthy)
+```
+
+Mientras no responda (o si supera el deadline de 2 s, o devuelve un error gRPC), `POST /pedidos` responde `503` sin guardar el pedido ni su comando; las consultas de pedidos y el resto de la Saga siguen funcionando. Cuando vuelve, `servicio-pedidos` se reconecta sin reiniciarse; la primera solicitud puede responder todavía `503`.
+
 ### RabbitMQ
 
 ```bash
@@ -373,7 +395,7 @@ docker compose start rabbitmq    # lo recupera
 docker compose ps                # rabbitmq debe figurar (healthy)
 ```
 
-La caída del broker no cambia `/actuator/health` de los servicios Java (`management.health.rabbit.enabled=false`). `POST /pedidos` sigue respondiendo `202`: el comando queda pendiente en el outbox y se publica cuando el broker vuelve. Para ver los pendientes:
+La caída del broker no cambia `/actuator/health` de los servicios Java (`management.health.rabbit.enabled=false`). El broker no interviene en `POST /pedidos`, que sigue respondiendo `202` (con `servicio-pagos` disponible): el comando queda pendiente en el outbox y se publica cuando el broker vuelve. Para ver los pendientes:
 
 ```bash
 docker compose exec primary sh -c 'psql -U "$POSTGRES_USER" -d pedidos_db -c "SELECT id, tipo, creado_en FROM outbox WHERE enviado_en IS NULL ORDER BY id;"'
@@ -428,6 +450,7 @@ También es necesario si el entorno se creó antes de este esquema de bases y ro
 | `curl` se cuelga con `localhost` | Usar `127.0.0.1` (Windows con Docker Desktop) |
 | `docker compose up --wait` termina con un contenedor `unhealthy` | `docker compose logs <servicio>`. Si la base se creó con claves anteriores, `docker compose down -v` |
 | Un servicio no aparece en Eureka | Esperar ~30 s tras el arranque (registro y consulta cada 5 s) y revisar `docker compose logs <servicio>` |
+| `POST /api/pedidos` responde `503` con `El servicio de pagos no está disponible` | Revisar que `servicio-pagos` esté levantado y saludable (`docker compose ps`), en la red de `servicio-pedidos` y escuchando en `PAGOS_GRPC_DIRECCION` |
 
 ## Entregables y documentación
 
@@ -445,7 +468,7 @@ También es necesario si el entorno se creó antes de este esquema de bases y ro
 | Actividad anterior (plan, informe P01-P08, evidencias y scripts) | [actividad-anterior/](actividad-anterior/README.md) |
 | PDF, video y participación | Pendiente (issue #12) |
 
-Estos documentos describen lo que está implementado; el resto de la arquitectura orientada a eventos se agregará a medida que se implemente.
+Estos documentos describen el sistema implementado; las evidencias de las pruebas P01–P10 se agregarán en `docs/evidencias/` al ejecutarlas.
 
 ### Colección de solicitudes
 
@@ -454,7 +477,8 @@ Ejemplos de todas las operaciones a través del Gateway, con casos de error y ve
 ## Limitaciones conocidas
 
 - Sin failover del primario PostgreSQL ni transacciones distribuidas: la consistencia entre servicios es eventual, mediante la Saga.
-- La Saga no tiene timeout. Hasta integrar el cliente gRPC de pedidos (#4), `POST /pedidos` todavía no valida el medio de pago antes de iniciar la Saga.
+- La Saga no tiene timeout.
+- La validación del medio de pago no reserva saldo: puede dejar de haber fondos antes del cobro, y entonces se compensa.
 - El Gateway no tiene autenticación y Eureka es un servidor único, sin alta disponibilidad: es un laboratorio, no un despliegue de producción.
 - La replicación es asíncrona: una lectura ordinaria puede no ver una escritura reciente (por eso existen las lecturas críticas).
 - La retención de WAL por slots puede acumular espacio en el primario mientras una réplica está caída (tope: 1 GB).

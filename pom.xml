@@ -30,11 +30,23 @@
         <java.version>21</java.version>
         <!-- Spring Cloud 2025.0.x es el release train compatible con Spring Boot 3.5.x -->
         <spring-cloud.version>2025.0.3</spring-cloud.version>
+        <!-- gRPC: protobuf.version es la de protobuf-java que usa esa versión de gRPC; el
+             compilador (protoc) y la librería en ejecución deben coincidir. -->
+        <grpc.version>1.86.0</grpc.version>
+        <protobuf.version>3.25.9</protobuf.version>
+        <protobuf-maven-plugin.version>5.1.13</protobuf-maven-plugin.version>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     </properties>
 
     <dependencyManagement>
         <dependencies>
+            <dependency>
+                <groupId>io.grpc</groupId>
+                <artifactId>grpc-bom</artifactId>
+                <version>${grpc.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
             <dependency>
                 <groupId>org.springframework.cloud</groupId>
                 <artifactId>spring-cloud-dependencies</artifactId>

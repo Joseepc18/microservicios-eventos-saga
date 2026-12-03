@@ -6,7 +6,7 @@ El contrato fuente es [`../proto/pagos/v1/pagos.proto`](../proto/pagos/v1/pagos.
 
 La validación comprueba existencia, estado activo y límite por operación. **No comprueba ni
 descuenta saldo.** El consumidor de `pagos.comandos` comprueba el saldo al cobrar y publica
-el resultado por Outbox. La llamada gRPC desde pedidos pertenece a la issue #4.
+el resultado por Outbox. `servicio-pedidos` invoca esta validación por gRPC antes de iniciar la Saga.
 
 ## Ejecutar
 
@@ -108,8 +108,9 @@ El contador no se reinicia al reiniciar el servicio. No se consume durante la va
 
 ### Verificar mensajes y recuperación
 
-Para probar con un pedido real mientras falta inventario (#5), siga los [eventos manuales](../docs/api.md#publicar-a-mano-los-eventos-de-respuesta):
-al publicar `inventario.evento.reservado`, pedidos solicita el cobro y pagos responde automáticamente.
+Al crear un pedido por el Gateway (`POST /api/pedidos`), `servicio-pedidos` valida el medio de pago
+por gRPC, `servicio-productos` reserva inventario y `servicio-pagos` procesa el cobro automáticamente.
+Para probar duplicados o DLQ a mano se pueden usar los [eventos manuales](../docs/api.md#publicar-a-mano-los-eventos-de-respuesta).
 Los duplicados, reintentos y DLQ también se prueban en un vhost aislado en la suite de integración.
 
 ```bash

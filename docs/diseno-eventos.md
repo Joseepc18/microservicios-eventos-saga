@@ -1,6 +1,6 @@
 # Diseño de la arquitectura orientada a eventos
 
-Estado: **en implementación**. Están hechas la infraestructura base, la parte de `servicio-pedidos` (Saga, Outbox, consumo idempotente, reintentos y DLQ), `servicio-productos` (reserva y liberación de inventario por mensajería, Outbox con `FOR UPDATE SKIP LOCKED`, consumo idempotente, reintentos, DLQ y retiro de `PATCH /stock*`, #5) y `servicio-pagos` en Go con validación gRPC (#6), cobros por mensajería, Outbox e idempotencia (#7). **Falta** integrar el cliente gRPC en `servicio-pedidos` (#4, con sus respuestas `422` y `503`). El contrato está en [`proto/pagos/v1/pagos.proto`](../proto/pagos/v1/pagos.proto); [datos, comandos y pruebas de pagos](../servicio-pagos/README.md).
+Estado: **implementado**. Están hechas la infraestructura base, `servicio-pedidos` (cliente gRPC de validación con `422` y `503`, Saga orquestada, Outbox, consumo idempotente, reintentos y DLQ), `servicio-productos` (reserva y liberación de inventario por mensajería, Outbox con `FOR UPDATE SKIP LOCKED`, consumo idempotente, reintentos, DLQ y retiro de `PATCH /stock*`) y `servicio-pagos` en Go (validación gRPC, cobros por mensajería, Outbox e idempotencia). Solo faltan las pruebas experimentales P01–P10 y los entregables finales. El contrato está en [`proto/pagos/v1/pagos.proto`](../proto/pagos/v1/pagos.proto); [datos, comandos y pruebas de pagos](../servicio-pagos/README.md).
 
 ## 1. Proceso de negocio
 
@@ -87,10 +87,21 @@ Cada transición es condicional (`UPDATE ... WHERE estado = <esperado>`) y se re
 
 La llamada gRPC usa un deadline de 2 s. Ante error o timeout nunca se asume que el medio de pago es válido.
 
-El servidor Go ya atiende `ValidarMedioPago` en `servicio-pagos:9090`, HTTP/2 sin TLS,
-en `red_datos` y `red_mensajeria`, sin Eureka. Un rechazo de negocio devuelve estado gRPC
-`OK` con `valido=false`; un fallo devuelve un error gRPC. La consulta al primario tiene
-timeout de 1 s y respeta un deadline menor del cliente. La integración con pedidos sigue pendiente (#4).
+### Validación gRPC entre `servicio-pedidos` y `servicio-pagos`
+
+| Aspecto | Valor |
+|---|---|
+| Nombre del servicio en Compose | `servicio-pagos` (sin Eureka) |
+| Puerto gRPC | `9090` interno (`servicio-pagos:9090`, publicado en el host con `PAGOS_GRPC_PORT`) |
+| Transporte | HTTP/2 sin TLS |
+| Redes | `red_mensajeria` y `red_datos` (`servicio-pedidos` está en ambas) |
+| Método | `pagos.v1.ValidacionPagos/ValidarMedioPago` |
+| Rechazo de negocio | Estado gRPC `OK` con `valido=false` y su `motivo` (`422` en HTTP) |
+| Fallo (por ejemplo, la base no responde) | Estado gRPC de error; nunca `valido=true` (`503` en HTTP) |
+| Tiempo de respuesta | Deadline del cliente de 2 s; consulta al primario en pagos con timeout de 1 s (respeta deadlines menores) |
+| `correlation_id` | UUID del pedido en texto; aparece en los logs de ambos servicios |
+
+La dirección se puede cambiar con la variable `PAGOS_GRPC_DIRECCION` de `servicio-pedidos` (por defecto `servicio-pagos:9090`). Pedidos no declara `depends_on` hacia `servicio-pagos`: arranca y atiende consultas aunque esté detenido.
 
 ## 4. Mensajería
 
@@ -178,7 +189,7 @@ Los tres servicios publican mediante outbox, porque todos cambian estado y deben
 
 - Docker Compose suma `rabbitmq` (con la interfaz de administración) y `servicio-pagos`.
 - `pagos_db` y el rol `pagos_app` se agregan a `database/primary-init.sh`. El script solo corre con el volumen vacío: hay que recrear el entorno con `docker compose down -v`.
-- `servicio-pagos` no se registra en Eureka; se localiza por su nombre en Compose.
+- `servicio-pagos` no se registra en Eureka; se localiza por su nombre en Compose (gRPC en `servicio-pagos:9090`).
 - Los consumidores y el despachador usan siempre el primario.
 - Los tres servicios se reconectan a RabbitMQ sin reiniciarse; `servicio-pagos` sigue atendiendo gRPC aunque el broker esté caído.
 - **Deshabilitar `management.health.rabbit.enabled` en los servicios Java.** El Gateway consulta `/actuator/health`: con el indicador activo, al caer RabbitMQ los servicios se verían caídos, el Gateway dejaría de enviarles solicitudes y no se podría demostrar P08.

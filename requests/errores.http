@@ -1,6 +1,6 @@
 # Casos de error de ambos servicios a través del Gateway. Documentación: docs/api.md.
 # Todos los errores devuelven el mismo cuerpo JSON: timestamp, status, error, message y path.
-# El caso de "servicio caído" (503) está aparte en servicio-caido.http porque requiere detener contenedores.
+# Los casos de "servicio caído" (503) están aparte en servicio-caido.http.
 
 @gateway = http://127.0.0.1:8080
 
@@ -28,6 +28,30 @@ Content-Type: application/json
 ### Ruta que no existe
 # Esperado: 404
 GET {{gateway}}/api/productos/1/inexistente
+
+# ------------------------------------------------------------------ 422
+
+### Medio de pago inexistente. No se crea el pedido
+# Esperado: 422
+POST {{gateway}}/api/pedidos
+Content-Type: application/json
+
+{
+  "productoId": 2,
+  "cantidad": 1,
+  "medioPagoId": "mp-inexistente"
+}
+
+### Medio de pago inactivo. No se crea el pedido
+# Esperado: 422
+POST {{gateway}}/api/pedidos
+Content-Type: application/json
+
+{
+  "productoId": 2,
+  "cantidad": 1,
+  "medioPagoId": "mp-inactivo"
+}
 
 # ------------------------------------------------------------------ 400
 

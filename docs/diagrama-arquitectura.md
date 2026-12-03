@@ -32,7 +32,6 @@ flowchart LR
     end
 
     pagos["servicio-pagos (Go)<br/>gRPC host 9090<br/>red_datos y red_mensajeria"]
-    cliente -->|"gRPC de validación"| pagos
     pagos -->|"pagos_db, primario"| primary
     pagos <-->|"comandos de cobro y resultados"| rabbit
 
@@ -42,6 +41,7 @@ flowchart LR
     gw -->|"lb://servicio-pedidos"| ped
     ped -->|"por nombre lógico"| prod1
     ped -->|"por nombre lógico"| prod2
+    ped -->|"ValidarMedioPago (gRPC)"| pagos
     ped <-->|"mensajes de la Saga"| rabbit
     prod1 <-->|"inventario.comandos / eventos"| rabbit
     prod2 <-->|"inventario.comandos / eventos"| rabbit
@@ -58,7 +58,8 @@ flowchart LR
 
 Cómo leerlo:
 
-- **Líneas punteadas:** descubrimiento. Cada aplicación se registra en Eureka y envía un latido cada 5 s. El Gateway y `servicio-pedidos` copian el registro cada 5 s y eligen la instancia con su copia local, por lo que Eureka no está en el camino de cada solicitud.
+- **gRPC:** `servicio-pedidos` llama a `servicio-pagos:9090` (`ValidarMedioPago`, sin TLS ni Eureka) antes de crear un pedido.
+- **Líneas punteadas hacia Eureka:** descubrimiento. Cada aplicación se registra en Eureka y envía un latido cada 5 s. El Gateway y `servicio-pedidos` copian el registro cada 5 s y eligen la instancia con su copia local, por lo que Eureka no está en el camino de cada solicitud.
 - **Líneas gruesas:** escrituras y lecturas críticas, que van al primario.
 - **Líneas finas hacia las réplicas:** lecturas ordinarias (`@Transactional(readOnly = true)`), repartidas por turnos entre `replica1` y `replica2`. Si ninguna réplica está apta, el módulo las degrada al primario.
 - **Redes:** el Gateway y Eureka solo están en `red_app`; PostgreSQL solo en `red_datos`; RabbitMQ solo en `red_mensajeria`; los servicios Java de negocio están en las tres. Pagos está en datos y mensajería, sin Eureka. El Gateway no puede llegar a la base de datos ni al broker.
@@ -98,7 +99,7 @@ Una réplica está apta si responde, sigue en modo recuperación (no fue promovi
 
 ## Secuencia: crear un pedido
 
-`POST /api/pedidos` responde antes de que termine el proceso: la Saga sigue por mensajería. Los tres participantes (`servicio-pedidos`, `servicio-productos` y `servicio-pagos`) ya ejecutan el flujo completo de reserva, cobro y compensación; solo falta integrar la validación gRPC previa desde pedidos (#4).
+`POST /api/pedidos` valida el medio de pago por gRPC antes de responder `202` y continúa la Saga por mensajería entre los tres participantes (`servicio-pedidos`, `servicio-productos` y `servicio-pagos`).
 
 ```mermaid
 sequenceDiagram
@@ -115,6 +116,8 @@ sequenceDiagram
     GW->>PE: POST /pedidos (lb://servicio-pedidos, sin el prefijo /api)
     PE->>PR: GET /productos/{id} (precio, por nombre lógico)
     PR-->>PE: 200 (404 si no existe)
+    PE->>PG: ValidarMedioPago (gRPC, deadline 2 s)
+    PG-->>PE: valido (422 si no lo es, 503 ante error o timeout)
     PE->>DBP: una transacción: pedido PENDIENTE, historial y outbox
     PE-->>GW: 202 con Location
     GW-->>C: 202 PENDIENTE
@@ -151,7 +154,8 @@ sequenceDiagram
 
 Puntos que conviene recordar:
 
-- `servicio-pedidos` no abre una transacción durante la llamada HTTP.
+- `servicio-pedidos` no abre una transacción durante las llamadas HTTP y gRPC.
+- Si la validación del medio de pago no termina bien, no se guarda nada: ni pedido ni mensaje.
 - El cambio de estado y el mensaje que provoca se guardan juntos (Transactional Outbox): no puede ocurrir uno sin el otro.
 - La entrega es "al menos una vez"; el consumidor descarta los `eventId` repetidos.
 - La consulta final va al primario porque una réplica con retraso podría no tener el pedido o su último estado.

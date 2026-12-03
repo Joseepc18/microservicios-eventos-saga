@@ -1,4 +1,5 @@
-# Servicio de productos caído: servicio-pedidos responde 503 con un mensaje claro.
+# Servicio de productos o de pagos caído: servicio-pedidos responde 503 con un mensaje claro.
+# Primero el caso de servicio-productos; el de servicio-pagos está al final.
 #
 # Precondición (ejecutar en una terminal antes de enviar la solicitud, y esperar unos 30 segundos
 # a que Eureka retire las instancias del registro; antes responde igualmente 503, con otro mensaje):
@@ -29,3 +30,23 @@ Content-Type: application/json
 ### Consultar productos sin instancias disponibles (el Gateway responde 503)
 # Esperado: 503
 GET {{gateway}}/api/productos
+
+# ------------------------------------------------------------------ servicio-pagos
+# Precondición (con servicio-productos disponible):
+#
+#   docker compose stop servicio-pagos
+#
+# Al terminar, restaurar el servicio (servicio-pedidos se reconecta sin reiniciarse):
+#
+#   docker compose start servicio-pagos
+
+### Crear un pedido sin servicio-pagos: "El servicio de pagos no está disponible" y no se guarda nada
+# Esperado: 503
+POST {{gateway}}/api/pedidos
+Content-Type: application/json
+
+{
+  "productoId": 2,
+  "cantidad": 1,
+  "medioPagoId": "mp-demo-1"
+}

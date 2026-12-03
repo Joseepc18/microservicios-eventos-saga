@@ -1,7 +1,9 @@
 package ec.edu.upse.distribuidas.serviciopedidos.web;
 
+import ec.edu.upse.distribuidas.serviciopedidos.excepcion.MedioPagoNoValidoException;
 import ec.edu.upse.distribuidas.serviciopedidos.excepcion.PedidoNoEncontradoException;
 import ec.edu.upse.distribuidas.serviciopedidos.excepcion.ProductoNoEncontradoException;
+import ec.edu.upse.distribuidas.serviciopedidos.excepcion.ServicioPagosNoDisponibleException;
 import ec.edu.upse.distribuidas.serviciopedidos.excepcion.ServicioProductosNoDisponibleException;
 import ec.edu.upse.distribuidas.serviciopedidos.excepcion.TotalFueraDeRangoException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -17,7 +19,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
-/** Respuestas de error JSON uniformes: 400, 404, 503 y 500. */
+/** Respuestas de error JSON uniformes: 400, 404, 422, 503 y 500. */
 @RestControllerAdvice
 public class ManejadorErrores {
 
@@ -33,6 +35,18 @@ public class ManejadorErrores {
                                                       HttpServletRequest req) {
         log.warn("servicio-productos no disponible: {}", ex.getMessage(), ex.getCause());
         return responder(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage(), req);
+    }
+
+    /** El cliente gRPC ya registró la causa, con el correlationId del pedido que no llegó a crearse. */
+    @ExceptionHandler(ServicioPagosNoDisponibleException.class)
+    public ResponseEntity<ErrorResponse> pagosNoDisponible(ServicioPagosNoDisponibleException ex,
+                                                           HttpServletRequest req) {
+        return responder(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage(), req);
+    }
+
+    @ExceptionHandler(MedioPagoNoValidoException.class)
+    public ResponseEntity<ErrorResponse> medioPagoNoValido(MedioPagoNoValidoException ex, HttpServletRequest req) {
+        return responder(HttpStatus.UNPROCESSABLE_ENTITY, ex.getMessage(), req);
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
