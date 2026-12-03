@@ -129,7 +129,7 @@ Como las réplicas se actualizan con un pequeño retraso, un `GET` inmediatament
 
 Registro de pedidos y **orquestador de la Saga** ([diseño](diseno-eventos.md)). Para crear un pedido consulta el precio en `servicio-productos` por su nombre lógico de Eureka (`http://servicio-productos`, resuelto por Spring Cloud LoadBalancer); el resto del proceso avanza por mensajes de RabbitMQ.
 
-> **Estado actual:** todavía no existen la reserva de inventario por mensajería en `servicio-productos` (issue #5) ni `servicio-pagos` (issue #7). Por eso **un pedido nuevo queda en `PENDIENTE`**: su comando de reserva espera en la cola `inventario.comandos`. El flujo completo se puede recorrer [publicando a mano los eventos de respuesta](#publicar-a-mano-los-eventos-de-respuesta).
+> **Estado actual:** el servicio de pagos Go ya expone validación gRPC (#6), pero faltan la reserva de inventario por mensajería (#5), los cobros (#7) y la llamada gRPC desde pedidos (#4). Por eso **un pedido nuevo queda en `PENDIENTE`**: su comando de reserva espera en `inventario.comandos`. El flujo completo se puede recorrer [publicando a mano los eventos de respuesta](#publicar-a-mano-los-eventos-de-respuesta). La [API gRPC de pagos y sus comandos](../servicio-pagos/README.md#invocar-grpc-y-reproducir-los-rechazos) se puede probar por separado.
 
 | Desde | Base |
 |---|---|

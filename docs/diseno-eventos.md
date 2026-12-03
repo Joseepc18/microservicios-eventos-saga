@@ -1,6 +1,6 @@
 # Diseño de la arquitectura orientada a eventos
 
-Estado: **en implementación**. Están hechas la infraestructura base (RabbitMQ en Compose, `pagos_db` con `pagos_app` y Spring AMQP en los servicios Java con su indicador de salud desactivado) y la parte de `servicio-pedidos` (Saga orquestada, topología completa, Outbox, consumo idempotente, reintentos y DLQ). **Faltan** la reserva y liberación por mensajería en `servicio-productos`, `servicio-pagos` y la validación gRPC del medio de pago (con sus respuestas `422` y `503`), así que un pedido nuevo queda en `PENDIENTE`. El contrato gRPC está en [`proto/pagos/v1/pagos.proto`](../proto/pagos/v1/pagos.proto).
+Estado: **en implementación**. Están hechas la infraestructura base, la parte de `servicio-pedidos` (Saga, Outbox, consumo idempotente, reintentos y DLQ) y `servicio-pagos` en Go con persistencia y validación gRPC (#6). **Faltan** la reserva y liberación por mensajería en productos (#5), los cobros por mensajería en pagos (#7) y el cliente gRPC de pedidos (#4, con sus respuestas `422` y `503`), así que un pedido nuevo queda en `PENDIENTE`. El contrato está en [`proto/pagos/v1/pagos.proto`](../proto/pagos/v1/pagos.proto); [datos, comandos y pruebas de pagos](../servicio-pagos/README.md). Las secciones siguientes describen el diseño completo, incluidos los pasos pendientes.
 
 ## 1. Proceso de negocio
 
@@ -86,6 +86,11 @@ Cada transición es condicional (`UPDATE ... WHERE estado = <esperado>`) y se re
 | `GET /pedidos/{id}?consistencia=fuerte` | Estado, motivo e historial de transiciones |
 
 La llamada gRPC usa un deadline de 2 s. Ante error o timeout nunca se asume que el medio de pago es válido.
+
+El servidor Go ya atiende `ValidarMedioPago` en `servicio-pagos:9090`, HTTP/2 sin TLS,
+en `red_datos` y `red_mensajeria`, sin Eureka. Un rechazo de negocio devuelve estado gRPC
+`OK` con `valido=false`; un fallo devuelve un error gRPC. La consulta al primario tiene
+timeout de 1 s y respeta un deadline menor del cliente. La integración con pedidos sigue pendiente (#4).
 
 ## 4. Mensajería
 

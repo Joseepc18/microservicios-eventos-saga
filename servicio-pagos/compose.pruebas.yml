@@ -1,0 +1,11 @@
+# Combinar con docker-compose.yml desde la raíz. Reutiliza el rol y la red de pagos.
+services:
+  servicio-pagos:
+    build:
+      target: pruebas
+    image: servicio-pagos-pruebas:local
+    environment:
+      PAGOS_TEST_POSTGRES: "1"
+    healthcheck:
+      disable: true
+    command: ["go", "test", "-race", "-count=1", "./..."]

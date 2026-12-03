@@ -6,7 +6,7 @@ Reto para evolucionar un sistema de microservicios hacia una arquitectura orient
 
 El punto de partida es un sistema de microservicios en Spring Boot con descubrimiento dinámico (Eureka), un único punto de entrada con balanceo de carga (Spring Cloud Gateway) y una capa PostgreSQL con un nodo primario y dos réplicas de lectura. Todo se levanta con Docker Compose.
 
-> **Estado:** están implementadas la infraestructura (RabbitMQ, `pagos_db`, Spring AMQP) y la parte de **`servicio-pedidos`**: Saga orquestada, Transactional Outbox y consumo idempotente. **Todavía faltan** la reserva de inventario por mensajería en `servicio-productos`, el servicio de pagos en Go y la validación gRPC del medio de pago. Hasta entonces **un pedido nuevo queda en `PENDIENTE`**; el flujo se puede recorrer [publicando a mano los eventos](docs/api.md#publicar-a-mano-los-eventos-de-respuesta). El sistema base se construyó en la [actividad anterior](actividad-anterior/README.md) y el diseño de la evolución está en [docs/diseno-eventos.md](docs/diseno-eventos.md).
+> **Estado:** están implementadas la infraestructura, la Saga con Outbox y consumo idempotente de **`servicio-pedidos`**, y **`servicio-pagos` en Go con persistencia y validación gRPC**. **Todavía faltan** la reserva de inventario por mensajería (#5), los cobros por mensajería (#7) y la llamada gRPC desde pedidos (#4). Hasta entonces **un pedido nuevo queda en `PENDIENTE`**; el flujo se puede recorrer [publicando a mano los eventos](docs/api.md#publicar-a-mano-los-eventos-de-respuesta). El sistema base se construyó en la [actividad anterior](actividad-anterior/README.md) y el diseño está en [docs/diseno-eventos.md](docs/diseno-eventos.md).
 
 ## Equipo
 
@@ -24,7 +24,8 @@ El dominio es un catálogo de productos con pedidos:
 - **`servicio-pedidos`** registra pedidos y orquesta la Saga. Para crear uno consulta el precio en `servicio-productos` por su nombre lógico de Eureka, sin URLs fijas; la reserva, el cobro y la liberación viajan como mensajes y se publican con Transactional Outbox.
 - **`api-gateway`** es el único punto de entrada (`/api/productos/**` y `/api/pedidos/**`). Reparte las solicitudes por turnos entre las instancias registradas en Eureka y reintenta los `GET` ante una instancia caída.
 - **`discovery-server`** (Eureka) mantiene el registro de instancias. Sus tiempos están ajustados para que la caída de una instancia se note en segundos.
-- **PostgreSQL** corre como un primario y dos réplicas físicas con replicación por WAL. Cada servicio tiene su propia base (`productos_db`, `pedidos_db`) y su propio rol, sin acceso a las bases de los demás. `pagos_db` y el rol `pagos_app` ya se crean para `servicio-pagos`, que todavía no existe.
+- **`servicio-pagos`** (Go) valida medios de pago por gRPC, sin cobrar ni descontar saldo. Usa `pagos_db` con `pagos_app`, se localiza por DNS de Compose (`servicio-pagos:9090`) y no se registra en Eureka. [Comandos y pruebas](servicio-pagos/README.md).
+- **PostgreSQL** corre como un primario y dos réplicas físicas con replicación por WAL. Cada servicio tiene su propia base (`productos_db`, `pedidos_db`, `pagos_db`) y su propio rol, sin acceso a las bases de los demás. Pagos consulta el primario.
 - **`persistence-routing`** es una librería compartida: envía las escrituras al primario y reparte las lecturas entre las réplicas sanas. Si una réplica cae, sale de la rotación; si ninguna responde, las lecturas pasan al primario. Las lecturas que deben ver una escritura reciente se declaran críticas y van siempre al primario.
 - **RabbitMQ** (con interfaz de administración) lleva los mensajes de la Saga. Hoy solo `servicio-pedidos` publica y consume; también declara la topología completa de colas.
 
@@ -57,6 +58,10 @@ flowchart LR
         rabbit["rabbitmq<br/>AMQP host 5672<br/>administración host 15672"]
     end
 
+    pagos["servicio-pagos (Go)<br/>gRPC host 9090<br/>red_datos y red_mensajeria"]
+    cliente -->|"gRPC de validación"| pagos
+    pagos -->|"pagos_db, primario"| primary
+
     cliente -->|"HTTP /api/**"| gw
     gw -->|"lb://servicio-productos"| prod1
     gw -->|"lb://servicio-productos"| prod2
@@ -76,7 +81,7 @@ flowchart LR
 ```
 
 - **Líneas punteadas:** descubrimiento en Eureka. **Líneas gruesas:** escrituras y lecturas críticas, al primario. **Líneas finas hacia las réplicas:** lecturas ordinarias.
-- El Gateway y Eureka solo están en `red_app`; PostgreSQL solo en `red_datos`; RabbitMQ solo en `red_mensajeria`; los servicios de negocio están en las tres redes. El Gateway no puede llegar a la base de datos ni al broker.
+- El Gateway y Eureka solo están en `red_app`; PostgreSQL solo en `red_datos`; RabbitMQ solo en `red_mensajeria`; los servicios Java de negocio están en las tres redes. Pagos está en `red_datos` y `red_mensajeria`. El Gateway no puede llegar a la base de datos ni al broker.
 - Los números "host" son los puertos publicados en la máquina del usuario.
 
 Otros diagramas (enrutamiento de persistencia y secuencia de la creación de un pedido) en [docs/diagrama-arquitectura.md](docs/diagrama-arquitectura.md). Decisiones de diseño, tiempos de detección de Eureka, rutas del Gateway y esquema de la base de datos en [docs/arquitectura.md](docs/arquitectura.md).
@@ -90,6 +95,7 @@ Otros diagramas (enrutamiento de persistencia y secuencia de la creación de un 
 | servicio-productos, instancia 1 | 8081 | `PRODUCTOS_1_PORT` |
 | servicio-productos, instancia 2 | 8082 | `PRODUCTOS_2_PORT` |
 | servicio-pedidos | 8083 | `PEDIDOS_PORT` |
+| servicio-pagos (gRPC) | 9090 | `PAGOS_GRPC_PORT` |
 | PostgreSQL primario | 5432 | no (fijo en `docker-compose.yml`) |
 | PostgreSQL réplica 1 | 5433 | no (fijo en `docker-compose.yml`) |
 | PostgreSQL réplica 2 | 5434 | no (fijo en `docker-compose.yml`) |
@@ -108,11 +114,12 @@ Dentro de la red de Compose cada contenedor usa su puerto interno (el mismo núm
 ├── requests/            Colección de solicitudes HTTP (.http)
 ├── scripts/             Funciones comunes de los scripts de pruebas (lib/)
 ├── persistence-routing/ Librería compartida de enrutamiento de lecturas y escrituras
-├── proto/               Contrato gRPC propuesto (todavía sin uso)
+├── proto/               Contrato gRPC, usado para generar el servidor Go
 ├── discovery-server/    Eureka Server
 ├── api-gateway/         Spring Cloud Gateway
 ├── servicio-productos/  Microservicio de catálogo e inventario
 ├── servicio-pedidos/    Microservicio de pedidos
+├── servicio-pagos/      Servicio Go, migraciones, validación gRPC y pruebas
 ├── .env.example         Plantilla de configuración (se copia a .env)
 ├── pom.xml              POM padre (Maven multi-módulo); mvnw y mvnw.cmd: Maven Wrapper
 └── docker-compose.yml   Despliegue completo
@@ -125,9 +132,10 @@ Dentro de la red de Compose cada contenedor usa su puerto interno (el mismo núm
 | Git | Clonar el repositorio | |
 | Docker con Compose v2 (`docker compose`) | Construir y ejecutar todo el sistema | En Windows y macOS, Docker Desktop. Se necesita una versión reciente de Compose (se usa `docker compose up --wait`); se desarrolló con Docker 29 y Compose 5 |
 | Conexión a Internet | La primera vez | Descarga las imágenes base, Maven y las dependencias. La primera construcción completa tarda unos 4 minutos (medido en Docker Desktop) |
-| Puertos libres: 8080-8083, 8761, 5432-5434, 5672, 15672 | Publicar los servicios en el host | Los de las aplicaciones y RabbitMQ se cambian en `.env`; los de PostgreSQL no |
+| Puertos libres: 8080-8083, 8761, 9090, 5432-5434, 5672, 15672 | Publicar los servicios en el host | Los de las aplicaciones y RabbitMQ se cambian en `.env`; los de PostgreSQL no |
 | Bash, `curl` y `awk` | Solo para los scripts de pruebas y los ejemplos con `curl` | En Windows, Git Bash (viene con Git for Windows) |
 | Java 21 | Solo para compilar o probar **fuera de Docker** | No hace falta instalar Maven: el repositorio incluye Maven Wrapper (`mvnw`) |
+| Go 1.27 | Solo para compilar o probar pagos **fuera de Docker** | Dentro de Docker se incluyen Go y los generadores protobuf |
 
 Para levantar el sistema no hace falta Java ni Maven en el equipo: las imágenes se compilan dentro de Docker.
 
@@ -143,9 +151,10 @@ Para levantar el sistema no hace falta Java ni Maven en el equipo: las imágenes
 | RabbitMQ | 4.4 (imagen `rabbitmq:4.4-management`) |
 | Spring AMQP | Gestionada por Spring Boot (`spring-boot-starter-amqp`) |
 | Flyway | Gestionada por Spring Boot (crea el esquema y carga los datos de ejemplo) |
+| Go / gRPC-Go / protobuf-Go / pgx | 1.27 / 1.85.0 / 1.36.12 / 5.11.0 |
 | Imágenes de las aplicaciones | `eclipse-temurin:21-jdk` (compilación) y `eclipse-temurin:21-jre` (ejecución) |
 
-Las versiones están definidas en el [`pom.xml`](pom.xml) de la raíz y en los `Dockerfile` de cada módulo.
+Las versiones están definidas en el [`pom.xml`](pom.xml), [`servicio-pagos/go.mod`](servicio-pagos/go.mod) y en los `Dockerfile` de cada módulo.
 
 ## Instalación
 
@@ -180,7 +189,7 @@ Las bases y los roles tienen nombre fijo y los crea [`database/primary-init.sh`]
 |---|---|---|
 | `PRODUCTOS_DB_PASSWORD` | `cambiar_clave_productos` | Clave de `productos_app` (la usan las dos instancias de `servicio-productos`). **Reemplazar** |
 | `PEDIDOS_DB_PASSWORD` | `cambiar_clave_pedidos` | Clave de `pedidos_app` (la usa `servicio-pedidos`). **Reemplazar** |
-| `PAGOS_DB_PASSWORD` | `cambiar_clave_pagos` | Clave de `pagos_app` (la usará `servicio-pagos`, todavía no implementado). **Reemplazar** |
+| `PAGOS_DB_PASSWORD` | `cambiar_clave_pagos` | Clave de `pagos_app`, usada por `servicio-pagos`. **Reemplazar** |
 
 > Las claves se aplican solo cuando se crea el volumen del primario. Si se cambian en `.env` después del primer arranque, los roles existentes conservan la clave anterior: hay que recrear el entorno con `docker compose down -v` (borra los datos).
 
@@ -202,6 +211,7 @@ La interfaz de administración está en http://127.0.0.1:15672 y se entra con es
 | `PRODUCTOS_1_PORT` | `8081` | Acceso directo a la instancia 1 de `servicio-productos` |
 | `PRODUCTOS_2_PORT` | `8082` | Acceso directo a la instancia 2 de `servicio-productos` |
 | `PEDIDOS_PORT` | `8083` | Acceso directo a `servicio-pedidos` |
+| `PAGOS_GRPC_PORT` | `9090` | Acceso gRPC a `servicio-pagos` |
 | `RABBITMQ_PORT` | `5672` | Puerto AMQP de RabbitMQ |
 | `RABBITMQ_UI_PORT` | `15672` | Interfaz de administración de RabbitMQ |
 
@@ -230,15 +240,17 @@ Desde la raíz del repositorio, con el `.env` ya creado:
 docker compose up -d --build --wait
 ```
 
-`--wait` devuelve el control cuando todos los contenedores están saludables. La primera vez, construir las imágenes lleva unos 4 minutos; las siguientes veces es mucho más rápido. El orden de arranque lo controlan los healthchecks: Eureka y el primario arrancan primero. El Gateway espera a que Eureka esté saludable; los servicios de negocio esperan a Eureka y al primario, no a las réplicas (el módulo de persistencia las incorpora a la rotación cuando están aptas) ni a RabbitMQ (deben funcionar aunque el broker esté caído). Las réplicas esperan al primario y se inicializan solas con una copia base. Son 9 contenedores: `discovery-server`, `api-gateway`, `servicio-productos-1`, `servicio-productos-2`, `servicio-pedidos`, `rabbitmq`, `primary`, `replica1` y `replica2`.
+`--wait` devuelve el control cuando todos los contenedores están saludables. La primera construcción descarga las herramientas y dependencias de Java y Go. Eureka y el primario arrancan primero. El Gateway espera a Eureka; los servicios Java de negocio esperan a Eureka y al primario, no a las réplicas ni a RabbitMQ. Las réplicas esperan al primario y se inicializan con una copia base. Pagos solo espera al primario y aplica sus migraciones antes de servir gRPC. Son 10 contenedores: `discovery-server`, `api-gateway`, `servicio-productos-1`, `servicio-productos-2`, `servicio-pedidos`, `servicio-pagos`, `rabbitmq`, `primary`, `replica1` y `replica2`.
 
 ### Verificar
 
 ```bash
-docker compose ps                                    # los 9 deben figurar como (healthy)
+docker compose ps                                    # los 10 deben figurar como (healthy)
 curl http://127.0.0.1:8080/actuator/health           # salud del Gateway: {"status":"UP",...}
 curl http://127.0.0.1:8080/actuator/gateway/routes   # rutas lb:// cargadas
 curl -H "Accept: application/json" http://127.0.0.1:8761/eureka/apps   # registro de Eureka en JSON
+docker compose exec -T servicio-pagos /app/servidor healthcheck
+docker compose exec -T servicio-pagos /app/servidor validar --medio mp-demo-1 --monto 1250
 ```
 
 En el dashboard de Eureka (http://127.0.0.1:8761) deben aparecer `API-GATEWAY`, `SERVICIO-PEDIDOS` y dos instancias de `SERVICIO-PRODUCTOS`, con instanceId `servicio-productos:productos-1` y `servicio-productos:productos-2`.
@@ -424,6 +436,7 @@ También es necesario si el entorno se creó antes de este esquema de bases y ro
 | API REST | [docs/api.md](docs/api.md) |
 | Colección de solicitudes | [requests/](requests/README.md) |
 | Librería de persistencia | [persistence-routing/README.md](persistence-routing/README.md) |
+| Servicio Go, datos de ejemplo, invocación gRPC y pruebas | [servicio-pagos/README.md](servicio-pagos/README.md) |
 | Material de referencia | [Pruebas de replicación PostgreSQL](docs/referencia/pg-pruebas-replicacion.md) y [Replicación y sincronización en PostgreSQL](docs/referencia/replicacion-y-sincronizacion.md) |
 | Actividad anterior (plan, informe P01-P08, evidencias y scripts) | [actividad-anterior/](actividad-anterior/README.md) |
 | PDF, video y participación | Pendiente (issue #12) |
@@ -437,7 +450,7 @@ Ejemplos de todas las operaciones a través del Gateway, con casos de error y ve
 ## Limitaciones conocidas
 
 - Sin failover del primario PostgreSQL ni transacciones distribuidas: la consistencia entre servicios es eventual, mediante la Saga.
-- La Saga no tiene timeout y, hasta que existan sus otros dos participantes, los pedidos quedan en `PENDIENTE`.
+- La Saga no tiene timeout. Hasta integrar el inventario (#5), los cobros (#7) y el cliente gRPC de pedidos (#4), el flujo completo sigue pendiente.
 - El Gateway no tiene autenticación y Eureka es un servidor único, sin alta disponibilidad: es un laboratorio, no un despliegue de producción.
 - La replicación es asíncrona: una lectura ordinaria puede no ver una escritura reciente (por eso existen las lecturas críticas).
 - La retención de WAL por slots puede acumular espacio en el primario mientras una réplica está caída (tope: 1 GB).
