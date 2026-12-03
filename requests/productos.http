@@ -41,24 +41,6 @@ Content-Type: application/json
   "stock": 30
 }
 
-### Descontar stock del producto creado (30 -> 25)
-# Esperado: 200
-PATCH {{gateway}}/api/productos/{{crearProducto.response.body.$.id}}/stock
-Content-Type: application/json
-
-{
-  "cantidad": 5
-}
-
-### Reponer stock del producto creado (25 -> 27). Ningún servicio la llama
-# Esperado: 200
-PATCH {{gateway}}/api/productos/{{crearProducto.response.body.$.id}}/stock/reponer
-Content-Type: application/json
-
-{
-  "cantidad": 2
-}
-
 ### Eliminar el producto creado
 # Esperado: 204
 DELETE {{gateway}}/api/productos/{{crearProducto.response.body.$.id}}

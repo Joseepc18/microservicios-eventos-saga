@@ -107,6 +107,8 @@ services:
       # Se anuncia el nombre del servicio (no la IP): el contenedor está en varias redes y
       # una IP elegida al azar podría ser inalcanzable para el Gateway.
       EUREKA_INSTANCE_HOSTNAME: servicio-productos-1
+      # Permite apagar el consumidor de inventario.comandos (P02) sin detener el servicio REST.
+      SPRING_RABBITMQ_LISTENER_SIMPLE_AUTO_STARTUP: ${SPRING_RABBITMQ_LISTENER_SIMPLE_AUTO_STARTUP:-true}
     ports:
       - "${PRODUCTOS_1_PORT:-8081}:8081"
     depends_on:
@@ -130,6 +132,8 @@ services:
       SERVER_PORT: "8082"
       INSTANCE_ID: ${PRODUCTOS_2_INSTANCE_ID:-productos-2}
       EUREKA_INSTANCE_HOSTNAME: servicio-productos-2
+      # Permite apagar el consumidor de inventario.comandos (P02) sin detener el servicio REST.
+      SPRING_RABBITMQ_LISTENER_SIMPLE_AUTO_STARTUP: ${SPRING_RABBITMQ_LISTENER_SIMPLE_AUTO_STARTUP:-true}
     ports:
       - "${PRODUCTOS_2_PORT:-8082}:8082"
     depends_on:

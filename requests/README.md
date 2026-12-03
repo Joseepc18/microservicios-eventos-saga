@@ -5,9 +5,9 @@ Ejemplos reproducibles de todas las operaciones de `servicio-productos` y `servi
 | Archivo | Contenido |
 |---|---|
 | [verificacion.http](verificacion.http) | Salud del Gateway y de los servicios, rutas `lb://`, registro de Eureka y la solicitud para comprobar el balanceo |
-| [productos.http](productos.http) | CRUD de productos y descuento de stock |
+| [productos.http](productos.http) | CRUD de productos |
 | [pedidos.http](pedidos.http) | Crear, consultar y listar pedidos; `X-Request-Id` |
-| [errores.http](errores.http) | `404`, `409`, `400`, `405` y `415` de ambos servicios |
+| [errores.http](errores.http) | `404`, `400`, `405` y `415` de ambos servicios |
 | [servicio-caido.http](servicio-caido.http) | `503` con `servicio-productos` detenido (requiere detener contenedores) |
 
 ## Cómo usarla
@@ -31,6 +31,6 @@ Cada solicitud indica en un comentario el código que debe devolver (`# Esperado
 
 - **Compatibilidad:** las referencias a respuestas anteriores (`{{crearProducto.response.body.$.id}}`) usan la sintaxis de REST Client. IntelliJ no las entiende: allí hay que reemplazar el identificador a mano por el que devolvió la solicitud anterior.
 - **`X-Instance-Id`:** la respuesta indica qué instancia atendió la solicitud (`productos-1`, `productos-2` o `pedidos-1`). Repetir `GET /api/productos/1` en `verificacion.http` muestra el balanceo.
-- **Pedidos en `PENDIENTE`:** faltan la reserva por mensajería (#5) y el cliente gRPC de pedidos (#4). Pagos ya valida y cobra; se puede [invocar gRPC](../servicio-pagos/README.md#invocar-grpc-y-reproducir-los-rechazos) o probar el cobro [simulando el evento de inventario](../docs/api.md#publicar-a-mano-los-eventos-de-respuesta). Esa simulación no modifica stock, pero el cobro aprobado sí descuenta saldo. Para volver a los datos iniciales: `docker compose down -v` y levantar de nuevo.
+- **Flujo asíncrono de pedidos:** al crear un pedido (`POST /api/pedidos`), la Saga ejecuta automáticamente la reserva en `servicio-productos` y el cobro (o compensación) en `servicio-pagos`. Solo falta el cliente gRPC de validación previa en `servicio-pedidos` (#4); se puede [invocar gRPC directamente](../servicio-pagos/README.md#invocar-grpc-y-reproducir-los-rechazos). Para volver a los datos iniciales: `docker compose down -v` y levantar de nuevo.
 - **Servicio caído:** seguir los pasos de [servicio-caido.http](servicio-caido.http): detener las dos instancias de productos, esperar unos 30 s, enviar las solicitudes y volver a iniciarlas con `docker compose start servicio-productos-1 servicio-productos-2`.
 - **Sin secretos:** la colección no contiene claves ni tokens. Las contraseñas de la base de datos solo existen en el archivo `.env`, que no se versiona.

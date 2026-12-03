@@ -189,7 +189,7 @@ Consumidor y despachador se reconectan sin reiniciar el servidor gRPC.
 
 ## RabbitMQ
 
-Compose levanta un nodo `rabbitmq` (imagen `rabbitmq:4.4-management`) para la mensajería del [diseño](diseno-eventos.md). Pedidos y pagos declaran la topología completa (exchanges `saga.exchange` y `saga.dlx`, y cada cola con su `.retry` y su `.dlq`) y publican desde Outbox. Pedidos consume `pedidos.eventos` y pagos consume `pagos.comandos`. Falta el consumidor de inventario (#5): sus comandos esperan en `inventario.comandos`.
+Compose levanta un nodo `rabbitmq` (imagen `rabbitmq:4.4-management`) para la mensajería del [diseño](diseno-eventos.md). Los tres servicios (`servicio-pedidos`, las dos instancias de `servicio-productos` y `servicio-pagos`) declaran la topología completa (exchanges `saga.exchange` y `saga.dlx`, y cada cola con su `.retry` y su `.dlq`), publican desde Outbox y consumen `pedidos.eventos`, `inventario.comandos` y `pagos.comandos` respectivamente.
 
 - **Datos persistentes:** volumen `rabbitmq_data` y `hostname: rabbitmq`. El nombre del nodo (`rabbit@<hostname>`) forma parte de la ruta de datos; sin un hostname fijo, cada contenedor nuevo empezaría vacío.
 - **Usuario:** `RABBITMQ_USER` y `RABBITMQ_PASSWORD` del `.env`, creado solo con el volumen vacío. El usuario `guest` por defecto no se usa.
