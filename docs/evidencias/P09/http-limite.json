@@ -1,0 +1,1 @@
+{"timestamp":"2026-12-03T23:50:43.610027197Z","status":422,"error":"Unprocessable Entity","message":"Medio de pago no válido: el monto supera el límite por operación","path":"/pedidos"}

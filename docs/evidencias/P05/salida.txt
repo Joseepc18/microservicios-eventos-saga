@@ -1,0 +1,128 @@
+# P05 · Reintentos limitados y recuperación
+# Ejecutado: 2026-12-03 23:27:17 UTC
+# Revisión: fddc80c
+# Proyecto Compose: issue10-verificacion
+# Ejecución: 1796340437-5166
+# Gateway: http://127.0.0.1:57049
+
+## 1. Precondiciones y datos propios de la prueba
+
+SERVICE                STATUS
+api-gateway            Up 53 seconds (healthy)
+discovery-server       Up About a minute (healthy)
+primary                Up About a minute (healthy)
+rabbitmq               Up About a minute (healthy)
+replica1               Up About a minute (healthy)
+replica2               Up About a minute (healthy)
+servicio-pagos         Up About a minute (healthy)
+servicio-pedidos       Up 53 seconds (healthy)
+servicio-productos-1   Up 56 seconds (healthy)
+servicio-productos-2   Up 54 seconds (healthy)
+POST /api/productos -> 201 0.154625s, productoId=6
+$ [primary/pagos_db] INSERT INTO medio_pago (id, activo, limite_centavos, saldo_centavos, fallos_transitorios) VALUES ('mp-p05-1796340437-5166-recuperable', true, 1000000, 1000000, 2)
+INSERT 0 1
+
+## 2. Fallo transitorio: dos reintentos y recuperación automática
+
+23:27:29 POST /api/pedidos [p05-recuperable-1796340437-5166] -> 202 1.157091s
+{"id":1,"productoId":6,"cantidad":2,"total":20.00,"medioPagoId":"mp-p05-1796340437-5166-recuperable","estado":"PENDIENTE","motivo":null,"correlationId":"279439db-7304-47e5-b7fe-d337fc0da055","fecha":"2026-12-03T23:27:28.769992883Z"}
+[OK] HTTP de creación: 202
+[OK] Estado inicial de la Saga: PENDIENTE
+{"id":1,"productoId":6,"cantidad":2,"total":20.00,"medioPagoId":"mp-p05-1796340437-5166-recuperable","estado":"CONFIRMADO","motivo":null,"correlationId":"279439db-7304-47e5-b7fe-d337fc0da055","fecha":"2026-12-03T23:27:28.769993Z","historial":[{"estadoAnterior":null,"estado":"PENDIENTE","motivo":null,"fecha":"2026-12-03T23:27:29.423001Z"},{"estadoAnterior":"PENDIENTE","estado":"INVENTARIO_RESERVADO","motivo":null,"fecha":"2026-12-03T23:27:31.087945Z"},{"estadoAnterior":"INVENTARIO_RESERVADO","estado":"CONFIRMADO","motivo":null,"fecha":"2026-12-03T23:27:41.729473Z"}]}
+[OK] Fallos simulados persistidos: 2
+[OK] Primer reintento registrado: 1
+[OK] Segundo reintento registrado: 1
+[OK] Sin tercer reintento: 0
+[OK] Un solo cobro aprobado: 1
+[OK] Saldo descontado una vez: 998000
+[OK] Stock descontado una vez: 99998
+[OK] Comando registrado solo al completarse: 1
+[OK] Evento de aprobación enviado: pago.evento.aprobado
+[OK] Transiciones sin duplicados: ->PENDIENTE|PENDIENTE->INVENTARIO_RESERVADO|INVENTARIO_RESERVADO->CONFIRMADO
+[OK] No llegó a DLQ el fallo recuperable: 0
+$ [primary/pagos_db] SELECT pedido_id, fallos FROM intento_cobro WHERE pedido_id=1
+ pedido_id | fallos 
+-----------+--------
+         1 |      2
+(1 row)
+
+$ [primary/pagos_db] SELECT pedido_id, estado, monto_centavos FROM cobro WHERE pedido_id=1
+ pedido_id |  estado  | monto_centavos 
+-----------+----------+----------------
+         1 | APROBADO |           2000
+(1 row)
+
+
+## 3. Fallo persistente: cuatro entregas como máximo y DLQ
+
+POST /api/productos -> 201 0.160609s, productoId=7
+$ [primary/pagos_db] INSERT INTO medio_pago (id, activo, limite_centavos, saldo_centavos, fallos_transitorios) VALUES ('mp-p05-1796340437-5166-agotado', true, 1000000, 1000000, 10)
+INSERT 0 1
+23:27:52 POST /api/pedidos [p05-agotado-1796340437-5166] -> 202 0.064850s
+{"id":2,"productoId":7,"cantidad":2,"total":20.00,"medioPagoId":"mp-p05-1796340437-5166-agotado","estado":"PENDIENTE","motivo":null,"correlationId":"f60c2609-02da-4297-a7d5-7cd67e839236","fecha":"2026-12-03T23:27:52.545645817Z"}
+[OK] HTTP de creación: 202
+[OK] Estado inicial de la Saga: PENDIENTE
+[OK] Reintento limitado 1/3: 1
+[OK] Reintento limitado 2/3: 1
+[OK] Reintento limitado 3/3: 1
+[OK] Una derivación a DLQ: 1
+[OK] Sin cobro tras agotar reintentos: 0
+[OK] Sin procesado exitoso prematuro: 0
+[OK] Sin evento de pago prematuro: 0
+[OK] Saldo intacto durante los fallos: 1000000
+[OK] Saga esperando al participante: INVENTARIO_RESERVADO
+$ [primary/pagos_db] SELECT pedido_id, fallos FROM intento_cobro WHERE pedido_id=2
+ pedido_id | fallos 
+-----------+--------
+         2 |      4
+(1 row)
+
+name	messages	consumers
+pagos.comandos.retry	0	0
+pedidos.eventos.retry	0	0
+pagos.comandos.dlq	1	0
+inventario.comandos.dlq	0	0
+pedidos.eventos	0	1
+inventario.comandos	0	2
+pedidos.eventos.dlq	0	0
+inventario.comandos.retry	0	0
+pagos.comandos	0	1
+
+## 4. Recuperación asistida del fallo persistente
+
+Se corrige solo el medio creado por esta prueba y se reenvía el comando original desde Outbox.
+La copia agotada se conserva en DLQ como evidencia; no se purgan colas ni se fabrican eventos de respuesta.
+$ [primary/pagos_db] UPDATE medio_pago SET fallos_transitorios=0 WHERE id='mp-p05-1796340437-5166-agotado'
+UPDATE 1
+$ [primary/pedidos_db] UPDATE outbox SET enviado_en=NULL WHERE correlation_id='f60c2609-02da-4297-a7d5-7cd67e839236' AND tipo='pago.comando.procesar'
+UPDATE 1
+{"id":2,"productoId":7,"cantidad":2,"total":20.00,"medioPagoId":"mp-p05-1796340437-5166-agotado","estado":"CONFIRMADO","motivo":null,"correlationId":"f60c2609-02da-4297-a7d5-7cd67e839236","fecha":"2026-12-03T23:27:52.545646Z","historial":[{"estadoAnterior":null,"estado":"PENDIENTE","motivo":null,"fecha":"2026-12-03T23:27:52.554819Z"},{"estadoAnterior":"PENDIENTE","estado":"INVENTARIO_RESERVADO","motivo":null,"fecha":"2026-12-03T23:27:54.137830Z"},{"estadoAnterior":"INVENTARIO_RESERVADO","estado":"CONFIRMADO","motivo":null,"fecha":"2026-12-03T23:28:20.802021Z"}]}
+[OK] Mismo eventId al reenviar: 45b66f7a-427a-4645-8a88-5eb42da1afb3
+[OK] Un único cobro tras recuperar: 1
+[OK] Saldo descontado una sola vez tras recuperar: 998000
+[OK] Inventario no se reservó otra vez: 99998
+[OK] Cuatro fallos, sin repetirlos al recuperar: 4
+[OK] Un procesado final: 1
+[OK] Una respuesta final enviada: pago.evento.aprobado
+[OK] Transiciones finales sin duplicados: ->PENDIENTE|PENDIENTE->INVENTARIO_RESERVADO|INVENTARIO_RESERVADO->CONFIRMADO
+$ [primary/pedidos_db] SELECT pedido_id, estado_anterior, estado FROM pedido_transicion WHERE pedido_id=2 ORDER BY id
+ pedido_id |   estado_anterior    |        estado        
+-----------+----------------------+----------------------
+         2 |                      | PENDIENTE
+         2 | PENDIENTE            | INVENTARIO_RESERVADO
+         2 | INVENTARIO_RESERVADO | CONFIRMADO
+(3 rows)
+
+$ [primary/pagos_db] SELECT pedido_id, estado, monto_centavos FROM cobro WHERE pedido_id=2
+ pedido_id |  estado  | monto_centavos 
+-----------+----------+----------------
+         2 | APROBADO |           2000
+(1 row)
+
+
+## Resultado
+
+Esperado: Dos fallos transitorios y aprobación en el tercer intento; ante fallo persistente, tres reintentos y DLQ sin cobro. Al corregir la causa y reenviar el mismo comando, un único cobro.
+Obtenido: pedido recuperable=1 (dos fallos, CONFIRMADO); pedido persistente=2 (cuatro fallos, DLQ y CONFIRMADO tras corregir y reenviar); eventId=45b66f7a-427a-4645-8a88-5eb42da1afb3; comprobaciones fallidas=0.
+Logs correlacionados: docs/evidencias/P05/logs-saga.txt
+Conclusión: P05 OK. La entrega está acotada y la recuperación conserva la idempotencia y los efectos de negocio.

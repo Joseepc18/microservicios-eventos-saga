@@ -1,0 +1,126 @@
+# P10 · Servicio Go detenido y recuperación
+# Ejecutado: 2026-12-03 23:51:53 UTC
+# Revisión: fddc80c
+# Proyecto Compose: issue10-p10-limpio
+# Ejecución: 1796341913-8716
+# Gateway: http://127.0.0.1:57074
+
+## 1. Precondiciones, datos y marcas de arranque
+
+SERVICE                STATUS
+api-gateway            Up 37 seconds (healthy)
+discovery-server       Up 53 seconds (healthy)
+primary                Up 53 seconds (healthy)
+rabbitmq               Up 54 seconds (healthy)
+replica1               Up 47 seconds (healthy)
+replica2               Up 47 seconds (healthy)
+servicio-pagos         Up 47 seconds (healthy)
+servicio-pedidos       Up 36 seconds (healthy)
+servicio-productos-1   Up 37 seconds (healthy)
+servicio-productos-2   Up 36 seconds (healthy)
+POST /api/productos -> 201 0.237444s, productoId=6
+$ [primary/pagos_db] INSERT INTO medio_pago (id, activo, limite_centavos, saldo_centavos, fallos_transitorios) VALUES ('mp-p10-1796341913-8716-valido', true, 1000000, 1000000, 0)
+INSERT 0 1
+
+## 2. Detener únicamente servicio-pagos
+
+ Container issue10-p10-limpio-servicio-pagos-1 Stopping 
+ Container issue10-p10-limpio-servicio-pagos-1 Stopped 
+[OK] Contenedor Go detenido: exited
+[OK] Gateway sigue saludable: 200
+[OK] Las consultas de pedidos siguen disponibles: 200
+
+## 3. Dos solicitudes con el servicio Go caído
+
+23:52:08 POST /api/pedidos [p10-caido-1-1796341913-8716] -> 503 2.419971s
+{"timestamp":"2026-12-03T23:52:08.783598391Z","status":503,"error":"Service Unavailable","message":"El servicio de pagos no está disponible: sin respuesta en 2000 ms (timeout)","path":"/pedidos"}
+[OK] Error de dependencia tratado como HTTP 503: 503
+[OK] Respuesta identifica el servicio de pagos: 1
+[OK] Java registra el error real de la llamada gRPC: si
+[OK] Sin outbox en pedidos_db para el rechazo: 0
+[OK] Sin mensajes procesados en pedidos_db para el rechazo: 0
+[OK] Sin outbox en productos_db para el rechazo: 0
+[OK] Sin mensajes procesados en productos_db para el rechazo: 0
+[OK] Sin outbox en pagos_db para el rechazo: 0
+[OK] Sin mensajes procesados en pagos_db para el rechazo: 0
+[OK] Sin pedido para el rechazo: 0
+[OK] Sin cobro para el rechazo: 0
+[OK] No se creó pedido para el producto: 0
+[OK] No se reservó inventario: 0
+[OK] Stock intacto sin Go: 100000
+[OK] Saldo intacto sin Go: 1000000
+23:52:15 POST /api/pedidos [p10-caido-2-1796341913-8716] -> 503 0.059699s
+{"timestamp":"2026-12-03T23:52:15.304137427Z","status":503,"error":"Service Unavailable","message":"El servicio de pagos no está disponible: sin conexión","path":"/pedidos"}
+[OK] Error de dependencia tratado como HTTP 503: 503
+[OK] Respuesta identifica el servicio de pagos: 1
+[OK] Java registra el error real de la llamada gRPC: si
+[OK] Sin outbox en pedidos_db para el rechazo: 0
+[OK] Sin mensajes procesados en pedidos_db para el rechazo: 0
+[OK] Sin outbox en productos_db para el rechazo: 0
+[OK] Sin mensajes procesados en productos_db para el rechazo: 0
+[OK] Sin outbox en pagos_db para el rechazo: 0
+[OK] Sin mensajes procesados en pagos_db para el rechazo: 0
+[OK] Sin pedido para el rechazo: 0
+[OK] Sin cobro para el rechazo: 0
+[OK] No se creó pedido para el producto: 0
+[OK] No se reservó inventario: 0
+[OK] Stock intacto sin Go: 100000
+[OK] Saldo intacto sin Go: 1000000
+
+## 4. Iniciar Go y recuperar la creación sin reiniciar Java
+
+ Container issue10-p10-limpio-primary-1 Waiting 
+ Container issue10-p10-limpio-primary-1 Healthy 
+ Container issue10-p10-limpio-servicio-pagos-1 Starting 
+ Container issue10-p10-limpio-servicio-pagos-1 Started 
+23:52:31 POST /api/pedidos [p10-recuperado-1-1796341913-8716] -> 202 0.304975s
+{"id":1,"productoId":6,"cantidad":2,"total":20.00,"medioPagoId":"mp-p10-1796341913-8716-valido","estado":"PENDIENTE","motivo":null,"correlationId":"933dcbf2-14ae-49ae-84f0-ccdcb70d13cd","fecha":"2026-12-03T23:52:30.737927312Z"}
+[OK] HTTP de creación: 202
+[OK] Estado inicial de la Saga: PENDIENTE
+{"id":1,"productoId":6,"cantidad":2,"total":20.00,"medioPagoId":"mp-p10-1796341913-8716-valido","estado":"CONFIRMADO","motivo":null,"correlationId":"933dcbf2-14ae-49ae-84f0-ccdcb70d13cd","fecha":"2026-12-03T23:52:30.737927Z","historial":[{"estadoAnterior":null,"estado":"PENDIENTE","motivo":null,"fecha":"2026-12-03T23:52:30.925323Z"},{"estadoAnterior":"PENDIENTE","estado":"INVENTARIO_RESERVADO","motivo":null,"fecha":"2026-12-03T23:52:31.524042Z"},{"estadoAnterior":"INVENTARIO_RESERVADO","estado":"CONFIRMADO","motivo":null,"fecha":"2026-12-03T23:52:32.504289Z"}]}
+
+## 5. Estado final, efectos únicos y procesos conservados
+
+[OK] Solo un pedido después de recuperar: 1
+[OK] Una reserva correcta: 1
+[OK] Un cobro correcto: 1
+[OK] Stock descontado una vez: 99998
+[OK] Saldo descontado una vez: 998000
+[OK] Transiciones sin duplicados: ->PENDIENTE|PENDIENTE->INVENTARIO_RESERVADO|INVENTARIO_RESERVADO->CONFIRMADO
+[OK] Gateway sin reiniciar: 2026-12-03T23:51:21.8509046Z
+[OK] Pedidos sin reiniciar: 2026-12-03T23:51:22.146499882Z
+[OK] Productos 1 sin reiniciar: 2026-12-03T23:51:21.506862888Z
+[OK] Productos 2 sin reiniciar: 2026-12-03T23:51:22.646567697Z
+[OK] Go sí tuvo un nuevo arranque: si
+[OK] Go responde tras recuperarse: si
+[OK] Java vuelve a usar la respuesta gRPC: si
+$ [primary/pedidos_db] SELECT id, producto_id, estado FROM pedido WHERE producto_id=6
+ id | producto_id |   estado   
+----+-------------+------------
+  1 |           6 | CONFIRMADO
+(1 row)
+
+$ [primary/pagos_db] SELECT pedido_id, estado, monto_centavos FROM cobro WHERE pedido_id=1
+ pedido_id |  estado  | monto_centavos 
+-----------+----------+----------------
+         1 | APROBADO |           2000
+(1 row)
+
+SERVICE                STATUS
+api-gateway            Up About a minute (healthy)
+discovery-server       Up About a minute (healthy)
+primary                Up About a minute (healthy)
+rabbitmq               Up About a minute (healthy)
+replica1               Up About a minute (healthy)
+replica2               Up About a minute (healthy)
+servicio-pagos         Up 19 seconds (healthy)
+servicio-pedidos       Up About a minute (healthy)
+servicio-productos-1   Up About a minute (healthy)
+servicio-productos-2   Up About a minute (healthy)
+
+## Resultado
+
+Esperado: Con Go detenido, POST devuelve 503 y no crea pedidos, reservas, cobros ni mensajes; al volver Go, la Saga se confirma sin reiniciar Java y cobra/reserva una sola vez.
+Obtenido: dos POST con Go detenido=503 sin efectos; pedidoId=1 CONFIRMADO al recuperarse; Java sin reinicios; stock y saldo descontados una vez; comprobaciones fallidas=0.
+Logs correlacionados: docs/evidencias/P10/logs-saga.txt
+Conclusión: P10 OK. La indisponibilidad de Go se trata sin asumir éxito y el cliente recupera la comunicación automáticamente.

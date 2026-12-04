@@ -1,0 +1,1 @@
+{"timestamp":"2026-12-03T23:50:36.015152595Z","status":422,"error":"Unprocessable Entity","message":"Medio de pago no válido: el medio de pago está inactivo","path":"/pedidos"}

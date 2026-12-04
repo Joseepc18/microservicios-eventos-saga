@@ -1,0 +1,128 @@
+# P09 · Validación gRPC real y uso de la respuesta
+# Ejecutado: 2026-12-03 23:50:11 UTC
+# Revisión: fddc80c
+# Proyecto Compose: issue10-p09-limpio
+# Ejecución: 1796341811-8043
+# Gateway: http://127.0.0.1:58185
+
+## 1. Precondiciones y medios independientes
+
+SERVICE                STATUS
+api-gateway            Up 35 seconds (healthy)
+discovery-server       Up 52 seconds (healthy)
+primary                Up 52 seconds (healthy)
+rabbitmq               Up 53 seconds (healthy)
+replica1               Up 45 seconds (healthy)
+replica2               Up 46 seconds (healthy)
+servicio-pagos         Up 46 seconds (healthy)
+servicio-pedidos       Up 36 seconds (healthy)
+servicio-productos-1   Up 36 seconds (healthy)
+servicio-productos-2   Up 36 seconds (healthy)
+POST /api/productos -> 201 0.400705s, productoId=6
+$ [primary/pagos_db] INSERT INTO medio_pago (id, activo, limite_centavos, saldo_centavos, fallos_transitorios) VALUES ('mp-p09-1796341811-8043-valido', true, 1500, 10000, 0)
+INSERT 0 1
+$ [primary/pagos_db] INSERT INTO medio_pago (id, activo, limite_centavos, saldo_centavos, fallos_transitorios) VALUES ('mp-p09-1796341811-8043-inactivo', false, 1500, 10000, 0)
+INSERT 0 1
+
+## 2. Go devuelve válido y Java inicia la Saga
+
+23:50:21 POST /api/pedidos [p09-valido-1796341811-8043] -> 202 1.096008s
+{"id":1,"productoId":6,"cantidad":1,"total":10.00,"medioPagoId":"mp-p09-1796341811-8043-valido","estado":"PENDIENTE","motivo":null,"correlationId":"6f4330c4-0d23-44a0-8b09-d1139ff48728","fecha":"2026-12-03T23:50:20.532885308Z"}
+[OK] HTTP de creación: 202
+[OK] Estado inicial de la Saga: PENDIENTE
+[OK] correlationId del HTTP coincide con el cliente Java: 6f4330c4-0d23-44a0-8b09-d1139ff48728
+[OK] Go validó el mismo monto y correlationId: si
+[OK] Java usó el resultado válido de Go: si
+{"id":1,"productoId":6,"cantidad":1,"total":10.00,"medioPagoId":"mp-p09-1796341811-8043-valido","estado":"CONFIRMADO","motivo":null,"correlationId":"6f4330c4-0d23-44a0-8b09-d1139ff48728","fecha":"2026-12-03T23:50:20.532885Z","historial":[{"estadoAnterior":null,"estado":"PENDIENTE","motivo":null,"fecha":"2026-12-03T23:50:21.208739Z"},{"estadoAnterior":"PENDIENTE","estado":"INVENTARIO_RESERVADO","motivo":null,"fecha":"2026-12-03T23:50:22.362239Z"},{"estadoAnterior":"INVENTARIO_RESERVADO","estado":"CONFIRMADO","motivo":null,"fecha":"2026-12-03T23:50:24.101375Z"}]}
+[OK] Total persistido calculado en centavos: 1000
+[OK] Stock reservado una sola vez: 99999
+[OK] Un cobro y descuento coherente: 1
+[OK] Saldo después del único cobro válido: 9000
+
+## 3. El resultado gRPC impide iniciar pedidos inválidos
+
+
+## Rechazo gRPC: inexistente
+
+23:50:27 POST /api/pedidos [p09-inexistente-1796341811-8043] -> 422 0.042021s
+{"timestamp":"2026-12-03T23:50:27.852101235Z","status":422,"error":"Unprocessable Entity","message":"Medio de pago no válido: el medio de pago no existe","path":"/pedidos"}
+[OK] Java convierte la respuesta negativa en HTTP 422 (inexistente): 422
+[OK] Motivo usado en la respuesta HTTP (inexistente): Medio de pago no válido: el medio de pago no existe
+correlationId de la llamada rechazada: a1d6e732-703e-4e0d-9e00-380f6c7faf55
+[OK] Respuesta negativa del servidor Go (inexistente): si
+[OK] El cliente Java recibió ese rechazo (inexistente): si
+[OK] Sin outbox en pedidos_db para el rechazo: 0
+[OK] Sin mensajes procesados en pedidos_db para el rechazo: 0
+[OK] Sin outbox en productos_db para el rechazo: 0
+[OK] Sin mensajes procesados en productos_db para el rechazo: 0
+[OK] Sin outbox en pagos_db para el rechazo: 0
+[OK] Sin mensajes procesados en pagos_db para el rechazo: 0
+[OK] Sin pedido para el rechazo: 0
+[OK] Sin cobro para el rechazo: 0
+[OK] Solo existe el pedido válido de este producto (inexistente): 1
+[OK] Sin reserva adicional (inexistente): 1
+[OK] Stock intacto tras el rechazo (inexistente): 99999
+
+## Rechazo gRPC: inactivo
+
+23:50:36 POST /api/pedidos [p09-inactivo-1796341811-8043] -> 422 0.042007s
+{"timestamp":"2026-12-03T23:50:36.015152595Z","status":422,"error":"Unprocessable Entity","message":"Medio de pago no válido: el medio de pago está inactivo","path":"/pedidos"}
+[OK] Java convierte la respuesta negativa en HTTP 422 (inactivo): 422
+[OK] Motivo usado en la respuesta HTTP (inactivo): Medio de pago no válido: el medio de pago está inactivo
+correlationId de la llamada rechazada: 2247f9bf-6a7d-4923-a615-0bfd66b65b5e
+[OK] Respuesta negativa del servidor Go (inactivo): si
+[OK] El cliente Java recibió ese rechazo (inactivo): si
+[OK] Sin outbox en pedidos_db para el rechazo: 0
+[OK] Sin mensajes procesados en pedidos_db para el rechazo: 0
+[OK] Sin outbox en productos_db para el rechazo: 0
+[OK] Sin mensajes procesados en productos_db para el rechazo: 0
+[OK] Sin outbox en pagos_db para el rechazo: 0
+[OK] Sin mensajes procesados en pagos_db para el rechazo: 0
+[OK] Sin pedido para el rechazo: 0
+[OK] Sin cobro para el rechazo: 0
+[OK] Solo existe el pedido válido de este producto (inactivo): 1
+[OK] Sin reserva adicional (inactivo): 1
+[OK] Stock intacto tras el rechazo (inactivo): 99999
+
+## Rechazo gRPC: limite
+
+23:50:43 POST /api/pedidos [p09-limite-1796341811-8043] -> 422 0.041379s
+{"timestamp":"2026-12-03T23:50:43.610027197Z","status":422,"error":"Unprocessable Entity","message":"Medio de pago no válido: el monto supera el límite por operación","path":"/pedidos"}
+[OK] Java convierte la respuesta negativa en HTTP 422 (limite): 422
+[OK] Motivo usado en la respuesta HTTP (limite): Medio de pago no válido: el monto supera el límite por operación
+correlationId de la llamada rechazada: 6fdd01be-b2f8-48fe-b1e6-9037b058afbf
+[OK] Respuesta negativa del servidor Go (limite): si
+[OK] El cliente Java recibió ese rechazo (limite): si
+[OK] Sin outbox en pedidos_db para el rechazo: 0
+[OK] Sin mensajes procesados en pedidos_db para el rechazo: 0
+[OK] Sin outbox en productos_db para el rechazo: 0
+[OK] Sin mensajes procesados en productos_db para el rechazo: 0
+[OK] Sin outbox en pagos_db para el rechazo: 0
+[OK] Sin mensajes procesados en pagos_db para el rechazo: 0
+[OK] Sin pedido para el rechazo: 0
+[OK] Sin cobro para el rechazo: 0
+[OK] Solo existe el pedido válido de este producto (limite): 1
+[OK] Sin reserva adicional (limite): 1
+[OK] Stock intacto tras el rechazo (limite): 99999
+[OK] Saldo válido conservado después de los rechazos: 9000
+[OK] Saldo inactivo intacto: 10000
+$ [primary/pedidos_db] SELECT id, producto_id, medio_pago_id, total, estado FROM pedido WHERE producto_id=6 ORDER BY id
+ id | producto_id |         medio_pago_id         | total |   estado   
+----+-------------+-------------------------------+-------+------------
+  1 |           6 | mp-p09-1796341811-8043-valido | 10.00 | CONFIRMADO
+(1 row)
+
+$ [primary/pagos_db] SELECT id, activo, limite_centavos, saldo_centavos FROM medio_pago WHERE id IN ('mp-p09-1796341811-8043-valido','mp-p09-1796341811-8043-inactivo') ORDER BY id
+               id                | activo | limite_centavos | saldo_centavos 
+---------------------------------+--------+-----------------+----------------
+ mp-p09-1796341811-8043-inactivo | f      |            1500 |          10000
+ mp-p09-1796341811-8043-valido   | t      |            1500 |           9000
+(2 rows)
+
+
+## Resultado
+
+Esperado: Java y Go comparten correlationId y monto: un medio válido permite 202 y CONFIRMADO; inexistente, inactivo o sobre límite devuelven 422 sin crear pedido ni efectos.
+Obtenido: pedido válido=1 CONFIRMADO; inexistente, inactivo y sobre límite=422 sin persistencia; saldo válido=9000, saldo inactivo=10000; comprobaciones fallidas=0.
+Logs correlacionados: docs/evidencias/P09/logs-saga.txt
+Conclusión: P09 OK. La llamada cruza Java y Go de verdad; su respuesta decide si se inicia la Saga o se rechaza antes de escribir.
