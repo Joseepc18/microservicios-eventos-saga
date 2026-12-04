@@ -1,0 +1,125 @@
+# P04 · Reenvío del mismo eventId sin duplicar el efecto
+# Ejecutado: 2026-12-03 23:49:56 UTC
+
+## 1. Precondiciones y estado inicial
+
+POST /api/productos -> 201 0.271773s, productoId=8
+Estado inicial: productoId=8 stock=100000 | medio=mp-demo-1 saldo_centavos=4996000
+
+## 2. Completar un pedido normal (referencia antes del duplicado)
+
+23:50:06 POST /api/pedidos [p04-crear-pedido] -> 202 0.085097s
+{"id":3,"productoId":8,"cantidad":2,"total":20.00,"medioPagoId":"mp-demo-1","estado":"PENDIENTE","motivo":null,"correlationId":"f10d5732-d211-4401-b623-d87fe9096896","fecha":"2026-12-03T23:50:06.193921105Z"}
+[OK] Código HTTP de POST /api/pedidos: 202
+[OK] Stock tras pedido inicial: 99998
+[OK] Saldo tras pedido inicial: 4994000
+
+## 3. Obtener los sobres originales del outbox y republicarlos con el mismo eventId
+
+Republicando inventario.comando.reservar (eventId=699f57ba-677b-48e4-861e-aea6b35c6fcf)
+23:50:13 Publish inventario.comando.reservar -> 200 0.184866s {"routed":true}
+Republicando inventario.evento.reservado (eventId=1cf94696-7ff0-4b4e-b9e0-701618ce28ac)
+23:50:14 Publish inventario.evento.reservado -> 200 0.007315s {"routed":true}
+Republicando pago.comando.procesar (eventId=eb5eedc5-8558-41b9-b42b-13f25155a152)
+23:50:14 Publish pago.comando.procesar -> 200 0.008789s {"routed":true}
+[OK] Publicación duplicado inventario.comando.reservar (HTTP 200): 200
+[OK] Publicación duplicado inventario.evento.reservado (HTTP 200): 200
+[OK] Publicación duplicado pago.comando.procesar (HTTP 200): 200
+
+## 4. Comprobar que no se duplicó ningún efecto ni hubo reintentos o DLQ
+
+$ rabbitmqctl list_queues name messages_ready messages_unacknowledged messages consumers
+pagos.comandos.retry	0	0	0	0
+pedidos.eventos.retry	0	0	0	0
+pagos.comandos.dlq	0	0	0	0
+inventario.comandos.dlq	0	0	0	0
+pedidos.eventos	0	0	0	1
+inventario.comandos	0	0	0	2
+pedidos.eventos.dlq	0	0	0	0
+inventario.comandos.retry	0	0	0	0
+pagos.comandos	0	0	0	1
+$ [primary/pedidos_db] SELECT id, pedido_id, estado_anterior, estado, motivo, fecha FROM pedido_transicion WHERE pedido_id = 3 ORDER BY id
+ id | pedido_id |   estado_anterior    |        estado        | motivo |             fecha             
+----+-----------+----------------------+----------------------+--------+-------------------------------
+  7 |         3 |                      | PENDIENTE            |        | 2026-12-03 23:50:06.204296+00
+  8 |         3 | PENDIENTE            | INVENTARIO_RESERVADO |        | 2026-12-03 23:50:06.830079+00
+  9 |         3 | INVENTARIO_RESERVADO | CONFIRMADO           |        | 2026-12-03 23:50:08.188091+00
+(3 rows)
+
+$ [primary/pedidos_db] SELECT id, tipo, event_id, (enviado_en IS NOT NULL) AS enviado FROM outbox WHERE correlation_id = 'f10d5732-d211-4401-b623-d87fe9096896' ORDER BY id
+ id |            tipo             |               event_id               | enviado 
+----+-----------------------------+--------------------------------------+---------
+  5 | inventario.comando.reservar | 699f57ba-677b-48e4-861e-aea6b35c6fcf | t
+  6 | pago.comando.procesar       | eb5eedc5-8558-41b9-b42b-13f25155a152 | t
+(2 rows)
+
+$ [primary/pedidos_db] SELECT tipo, event_id, procesado_en FROM mensaje_procesado WHERE correlation_id = 'f10d5732-d211-4401-b623-d87fe9096896' ORDER BY procesado_en
+            tipo             |               event_id               |         procesado_en          
+-----------------------------+--------------------------------------+-------------------------------
+ inventario.evento.reservado | 1cf94696-7ff0-4b4e-b9e0-701618ce28ac | 2026-12-03 23:50:06.823331+00
+ pago.evento.aprobado        | 5bebe1b3-9da7-424d-8273-fa423685a78a | 2026-12-03 23:50:08.183784+00
+(2 rows)
+
+$ [primary/productos_db] SELECT id, pedido_id, producto_id, cantidad, estado FROM reserva_inventario WHERE pedido_id = 3
+ id | pedido_id | producto_id | cantidad |  estado   
+----+-----------+-------------+----------+-----------
+  3 |         3 |           8 |        2 | RESERVADA
+(1 row)
+
+$ [primary/productos_db] SELECT id, tipo, event_id, (enviado_en IS NOT NULL) AS enviado FROM outbox WHERE correlation_id = 'f10d5732-d211-4401-b623-d87fe9096896' ORDER BY id
+ id |            tipo             |               event_id               | enviado 
+----+-----------------------------+--------------------------------------+---------
+  3 | inventario.evento.reservado | 1cf94696-7ff0-4b4e-b9e0-701618ce28ac | t
+(1 row)
+
+$ [primary/productos_db] SELECT tipo, event_id, procesado_en FROM mensaje_procesado WHERE correlation_id = 'f10d5732-d211-4401-b623-d87fe9096896' ORDER BY procesado_en
+            tipo             |               event_id               |         procesado_en          
+-----------------------------+--------------------------------------+-------------------------------
+ inventario.comando.reservar | 699f57ba-677b-48e4-861e-aea6b35c6fcf | 2026-12-03 23:50:06.304406+00
+(1 row)
+
+$ [primary/pagos_db] SELECT id, pedido_id, medio_pago_id, monto_centavos, estado, motivo FROM cobro WHERE pedido_id = 3
+ id | pedido_id | medio_pago_id | monto_centavos |  estado  | motivo 
+----+-----------+---------------+----------------+----------+--------
+  3 |         3 | mp-demo-1     |           2000 | APROBADO | 
+(1 row)
+
+$ [primary/pagos_db] SELECT id, tipo, event_id, (enviado_en IS NOT NULL) AS enviado FROM outbox WHERE correlation_id = 'f10d5732-d211-4401-b623-d87fe9096896' ORDER BY id
+ id |         tipo         |               event_id               | enviado 
+----+----------------------+--------------------------------------+---------
+  3 | pago.evento.aprobado | 5bebe1b3-9da7-424d-8273-fa423685a78a | t
+(1 row)
+
+$ [primary/pagos_db] SELECT tipo, event_id, procesado_en FROM mensaje_procesado WHERE correlation_id = 'f10d5732-d211-4401-b623-d87fe9096896' ORDER BY procesado_en
+         tipo          |               event_id               |         procesado_en         
+-----------------------+--------------------------------------+------------------------------
+ pago.comando.procesar | eb5eedc5-8558-41b9-b42b-13f25155a152 | 2026-12-03 23:50:07.31192+00
+(1 row)
+
+[OK] Stock sin segundo descuento tras duplicado: 99998
+[OK] Una sola reserva en productos_db: 1
+[OK] Saldo sin segundo descuento tras duplicado: 4994000
+[OK] Un solo cobro en pagos_db: 1
+[OK] Transiciones intactas en pedidos_db: ->PENDIENTE|PENDIENTE->INVENTARIO_RESERVADO|INVENTARIO_RESERVADO->CONFIRMADO
+[OK] Filas en pedidos_db.outbox sin duplicar: 2
+[OK] Filas en productos_db.outbox sin duplicar: 1
+[OK] Filas en pagos_db.outbox sin duplicar: 1
+[OK] Filas en pedidos_db.mensaje_procesado sin duplicar: 2
+[OK] Filas en productos_db.mensaje_procesado sin duplicar: 1
+[OK] Filas en pagos_db.mensaje_procesado sin duplicar: 1
+[OK] Sin mensajes nuevos en inventario.comandos.dlq: 0
+[OK] Sin mensajes nuevos en pedidos.eventos.dlq: 0
+[OK] Sin mensajes nuevos en pagos.comandos.dlq: 0
+
+## 5. Logs correlacionados por correlationId
+
+Logs de la Saga guardados en docs/evidencias/P04/logs-saga.txt (20 líneas)
+[OK] Log de duplicado descartado en servicio-productos: si
+[OK] Log de duplicado descartado en servicio-pedidos: si
+[OK] Segunda confirmación idempotente en servicio-pagos (2 logs con mismo eventId): si
+
+## Resultado
+
+Esperado: republicar mensajes con el mismo eventId en los tres servicios recibe ACK sin volver a descontar stock ni saldo y sin duplicar reservas, cobros, transiciones ni filas de outbox.
+Obtenido: pedidoId=3 stock=100000->99998 saldo_centavos=4996000->4994000 reservas=1 cobros=1 dup_logs(prod=1,ped=1,pag_acks=2) fallos=0
+Conclusión: P04 OK
