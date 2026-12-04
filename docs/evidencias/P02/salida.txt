@@ -1,0 +1,99 @@
+# P02 · Consumidor apagado y mensajes pendientes en la cola
+# Ejecutado: 2026-12-03 23:46:09 UTC
+
+## 1. Precondiciones y estado inicial
+
+POST /api/productos -> 201 0.175569s, productoId=6
+Estado inicial: productoId=6 stock=100000 | medio=mp-demo-1 saldo_centavos=5000000
+
+## 2. Apagar consumidor AMQP en ambas instancias de servicio-productos
+
+23:46:15 Recreando servicio-productos-1 y servicio-productos-2 con SPRING_RABBITMQ_LISTENER_SIMPLE_AUTO_STARTUP=false
+ Container microservicios-eventos-saga-servicio-productos-2-1 Recreate 
+ Container microservicios-eventos-saga-servicio-productos-1-1 Recreate 
+ Container microservicios-eventos-saga-servicio-productos-1-1 Recreated 
+ Container microservicios-eventos-saga-servicio-productos-2-1 Recreated 
+ Container microservicios-eventos-saga-servicio-productos-2-1 Starting 
+ Container microservicios-eventos-saga-servicio-productos-1-1 Starting 
+ Container microservicios-eventos-saga-servicio-productos-1-1 Started 
+ Container microservicios-eventos-saga-servicio-productos-2-1 Started 
+$ rabbitmqctl list_queues name messages_ready messages_unacknowledged messages consumers
+pagos.comandos.retry	0	0	0	0
+pedidos.eventos.retry	0	0	0	0
+pagos.comandos.dlq	0	0	0	0
+inventario.comandos.dlq	0	0	0	0
+pedidos.eventos	0	0	0	1
+inventario.comandos	0	0	0	0
+pedidos.eventos.dlq	0	0	0	0
+inventario.comandos.retry	0	0	0	0
+pagos.comandos	0	0	0	1
+[OK] Consumidores activos en inventario.comandos: 0
+23:46:52 GET /api/productos/6 -> 200 0.117941s
+[OK] REST de servicio-productos responde 200 con consumidor apagado: 200
+
+## 3. Crear pedido con consumidor de inventario apagado
+
+23:46:54 POST /api/pedidos [p02-crear-pedido] -> 202 1.409852s
+{"id":1,"productoId":6,"cantidad":2,"total":20.00,"medioPagoId":"mp-demo-1","estado":"PENDIENTE","motivo":null,"correlationId":"05898eb2-af6f-4d90-9eef-eb77a8fe2cd4","fecha":"2026-12-03T23:46:53.702193066Z"}
+[OK] Código HTTP inicial de POST /api/pedidos: 202
+[OK] Estado inicial del pedido: PENDIENTE
+
+## 4. Verificar mensaje pendiente en inventario.comandos y estado PENDIENTE
+
+$ rabbitmqctl list_queues name messages_ready messages_unacknowledged messages consumers
+pagos.comandos.retry	0	0	0	0
+pedidos.eventos.retry	0	0	0	0
+pagos.comandos.dlq	0	0	0	0
+inventario.comandos.dlq	0	0	0	0
+pedidos.eventos	0	0	0	1
+inventario.comandos	1	0	1	0
+pedidos.eventos.dlq	0	0	0	0
+inventario.comandos.retry	0	0	0	0
+pagos.comandos	0	0	0	1
+$ [primary/pedidos_db] SELECT id, tipo, event_id, (enviado_en IS NOT NULL) AS enviado FROM outbox WHERE correlation_id = '05898eb2-af6f-4d90-9eef-eb77a8fe2cd4' ORDER BY id
+ id |            tipo             |               event_id               | enviado 
+----+-----------------------------+--------------------------------------+---------
+  1 | inventario.comando.reservar | f33912b1-0689-4467-ae9c-15993d956af6 | t
+(1 row)
+
+$ [primary/pedidos_db] SELECT id, pedido_id, estado_anterior, estado, motivo FROM pedido_transicion WHERE pedido_id = 1 ORDER BY id
+ id | pedido_id | estado_anterior |  estado   | motivo 
+----+-----------+-----------------+-----------+--------
+  1 |         1 |                 | PENDIENTE | 
+(1 row)
+
+23:47:03 GET /api/pedidos/1?consistencia=fuerte -> 200 0.174725s
+{"id":1,"productoId":6,"cantidad":2,"total":20.00,"medioPagoId":"mp-demo-1","estado":"PENDIENTE","motivo":null,"correlationId":"05898eb2-af6f-4d90-9eef-eb77a8fe2cd4","fecha":"2026-12-03T23:46:53.702193Z","historial":[{"estadoAnterior":null,"estado":"PENDIENTE","motivo":null,"fecha":"2026-12-03T23:46:54.437497Z"}]}
+[OK] Comando publicado desde pedidos_db.outbox: 1
+[OK] Consumidores en inventario.comandos siguen en 0: 0
+[OK] Mensaje pendiente en inventario.comandos (messages_ready): 1
+[OK] Pedido permanece en PENDIENTE: PENDIENTE
+[OK] Reservas creadas en productos_db: 0
+[OK] Mensajes procesados en productos_db: 0
+[OK] Stock sin descontar en productos_db: 100000
+[OK] Cobros creados en pagos_db: 0
+[OK] Saldo sin descontar en pagos_db: 5000000
+
+## 5. Logs correlacionados por correlationId (con consumidor apagado)
+
+Logs de la Saga guardados en docs/evidencias/P02/logs-saga.txt (8 líneas)
+[OK] Sin logs de reserva en servicio-productos mientras el consumidor está apagado: 0
+
+## 6. Restauración del entorno para mantener pruebas repetibles
+
+23:47:08 Encendiendo nuevamente los consumidores de servicio-productos (auto-startup=true)
+ Container microservicios-eventos-saga-servicio-productos-2-1 Recreate 
+ Container microservicios-eventos-saga-servicio-productos-1-1 Recreate 
+ Container microservicios-eventos-saga-servicio-productos-2-1 Recreated 
+ Container microservicios-eventos-saga-servicio-productos-1-1 Recreated 
+ Container microservicios-eventos-saga-servicio-productos-2-1 Starting 
+ Container microservicios-eventos-saga-servicio-productos-1-1 Starting 
+ Container microservicios-eventos-saga-servicio-productos-2-1 Started 
+ Container microservicios-eventos-saga-servicio-productos-1-1 Started 
+23:47:47 Entorno restaurado: pedido 1 drenado a CONFIRMADO y consumidores activos=2
+
+## Resultado
+
+Esperado: con consumidores apagados (auto-startup=false), REST responde 200, POST /api/pedidos responde 202 PENDIENTE, el comando queda pendiente en inventario.comandos (ready=+1, consumers=0) y no hay reserva ni cobro prematuro.
+Obtenido: pedidoId=1 consumers=0 ready=0->1 estado=PENDIENTE reservas=0 cobros=0 stock=100000->100000 fallos=0
+Conclusión: P02 OK

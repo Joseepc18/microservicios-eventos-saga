@@ -1,0 +1,8 @@
+=== servicio-pedidos ===
+2026-12-03T23:46:54.378Z  INFO [p02-crear-pedido] [correlationId=05898eb2-af6f-4d90-9eef-eb77a8fe2cd4] 1 --- [servicio-pedidos] [nio-8083-exec-8] e.e.u.d.s.cliente.PagosClient            : Medio de pago validado por servicio-pagos: montoCentavos=2000
+2026-12-03T23:46:54.453Z  INFO [p02-crear-pedido] [correlationId=05898eb2-af6f-4d90-9eef-eb77a8fe2cd4] 1 --- [servicio-pedidos] [nio-8083-exec-8] e.e.u.d.s.saga.SagaPedidos               : Pedido 1 creado: productoId=6 cantidad=2 total=20.00
+2026-12-03T23:46:55.128Z  INFO [] [correlationId=05898eb2-af6f-4d90-9eef-eb77a8fe2cd4 eventId=f33912b1-0689-4467-ae9c-15993d956af6] 1 --- [servicio-pedidos] [   scheduling-1] e.e.u.d.s.mensajeria.DespachadorOutbox   : Outbox: publicado tipo=inventario.comando.reservar
+=== servicio-productos-1 ===
+=== servicio-productos-2 ===
+=== servicio-pagos ===
+{"time":"2026-12-03T23:46:54.357329973Z","level":"INFO","msg":"Medio de pago validado","correlationId":"05898eb2-af6f-4d90-9eef-eb77a8fe2cd4","medioPagoId":"mp-demo-1","montoCentavos":2000,"valido":true,"motivo":"MOTIVO_RECHAZO_NO_ESPECIFICADO"}

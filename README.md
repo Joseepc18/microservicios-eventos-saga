@@ -6,7 +6,7 @@ Reto para evolucionar un sistema de microservicios hacia una arquitectura orient
 
 El punto de partida es un sistema de microservicios en Spring Boot con descubrimiento dinámico (Eureka), un único punto de entrada con balanceo de carga (Spring Cloud Gateway) y una capa PostgreSQL con un nodo primario y dos réplicas de lectura. Todo se levanta con Docker Compose.
 
-> **Estado:** está implementada toda la arquitectura del reto: infraestructura (RabbitMQ, `pagos_db`, Spring AMQP), **`servicio-pedidos`** (validación gRPC del medio de pago, Saga orquestada, Transactional Outbox y consumo idempotente), **`servicio-productos`** (reserva y liberación de inventario por mensajería) y **`servicio-pagos`** en Go (validación gRPC y cobros por mensajería, Outbox e idempotencia). Un pedido nuevo valida el medio de pago por gRPC y recorre automáticamente toda la Saga. Están implementadas las pruebas P01, P05, P07, P08, P09 y P10 con sus evidencias; faltan P02, P03, P04 y P06 (#9) y los entregables finales. El sistema base se construyó en la [actividad anterior](actividad-anterior/README.md) y el diseño está en [docs/diseno-eventos.md](docs/diseno-eventos.md).
+> **Estado:** está implementada toda la arquitectura del reto: infraestructura (RabbitMQ, `pagos_db`, Spring AMQP), **`servicio-pedidos`** (validación gRPC del medio de pago, Saga orquestada, Transactional Outbox y consumo idempotente), **`servicio-productos`** (reserva y liberación de inventario por mensajería) y **`servicio-pagos`** en Go (validación gRPC y cobros por mensajería, Outbox e idempotencia). Un pedido nuevo valida el medio de pago por gRPC y recorre automáticamente toda la Saga. Están implementadas las diez pruebas P01–P10 con sus evidencias; quedan pendientes los entregables finales (#11 y #12). El sistema base se construyó en la [actividad anterior](actividad-anterior/README.md) y el diseño está en [docs/diseno-eventos.md](docs/diseno-eventos.md).
 
 ## Equipo
 
@@ -358,16 +358,23 @@ Con el entorno levantado (`docker compose up -d --build --wait`), desde Bash (en
 | Prueba | Script | Evidencia | Estado |
 |---|---|---|---|
 | P01 · Flujo exitoso | [`scripts/p01-flujo-exitoso.sh`](scripts/p01-flujo-exitoso.sh) | [`docs/evidencias/P01/`](docs/evidencias/P01/README.md) | Implementada |
+| P02 · Consumidor apagado | [`scripts/p02-consumidor-apagado.sh`](scripts/p02-consumidor-apagado.sh) | [`docs/evidencias/P02/`](docs/evidencias/P02/README.md) | Implementada |
+| P03 · Recuperación del consumidor | [`scripts/p03-recuperacion-consumidor.sh`](scripts/p03-recuperacion-consumidor.sh) | [`docs/evidencias/P03/`](docs/evidencias/P03/README.md) | Implementada |
+| P04 · Duplicado (`eventId`) | [`scripts/p04-duplicado-event-id.sh`](scripts/p04-duplicado-event-id.sh) | [`docs/evidencias/P04/`](docs/evidencias/P04/README.md) | Implementada |
 | P05 · Reintentos y recuperación | [`scripts/p05-reintentos.sh`](scripts/p05-reintentos.sh) | [`docs/evidencias/P05/`](docs/evidencias/P05/README.md) | Implementada |
+| P06 · Mensaje no procesable (DLQ) | [`scripts/p06-mensaje-dlq.sh`](scripts/p06-mensaje-dlq.sh) | [`docs/evidencias/P06/`](docs/evidencias/P06/README.md) | Implementada |
 | P07 · Compensación | [`scripts/p07-compensacion.sh`](scripts/p07-compensacion.sh) | [`docs/evidencias/P07/`](docs/evidencias/P07/README.md) | Implementada |
 | P08 · Caída del broker (Outbox) | [`scripts/p08-broker-caido.sh`](scripts/p08-broker-caido.sh) | [`docs/evidencias/P08/`](docs/evidencias/P08/README.md) | Implementada |
 | P09 · gRPC real Java → Go | [`scripts/p09-grpc.sh`](scripts/p09-grpc.sh) | [`docs/evidencias/P09/`](docs/evidencias/P09/README.md) | Implementada |
 | P10 · Servicio Go caído | [`scripts/p10-go-caido.sh`](scripts/p10-go-caido.sh) | [`docs/evidencias/P10/`](docs/evidencias/P10/README.md) | Implementada |
-| P02, P03, P04 y P06 | — | — | Pendiente (#9) |
 
 ```bash
 ./scripts/p01-flujo-exitoso.sh
+./scripts/p02-consumidor-apagado.sh
+./scripts/p03-recuperacion-consumidor.sh
+./scripts/p04-duplicado-event-id.sh
 ./scripts/p05-reintentos.sh
+./scripts/p06-mensaje-dlq.sh
 ./scripts/p07-compensacion.sh
 ./scripts/p08-broker-caido.sh
 ./scripts/p09-grpc.sh
@@ -519,13 +526,13 @@ También es necesario si el entorno se creó antes de este esquema de bases y ro
 | Colección de solicitudes | [requests/](requests/README.md) |
 | Librería de persistencia | [persistence-routing/README.md](persistence-routing/README.md) |
 | Servicio Go, datos de ejemplo, invocación gRPC y pruebas | [servicio-pagos/README.md](servicio-pagos/README.md) |
-| Evidencias P01, P05, P07, P08, P09 y P10 | [docs/evidencias/](docs/evidencias/) |
+| Evidencias P01–P10 | [docs/evidencias/](docs/evidencias/) |
 | Material de referencia | [Pruebas de replicación PostgreSQL](docs/referencia/pg-pruebas-replicacion.md) y [Replicación y sincronización en PostgreSQL](docs/referencia/replicacion-y-sincronizacion.md) |
 | Actividad anterior (plan, informe P01-P08, evidencias y scripts) | [actividad-anterior/](actividad-anterior/README.md) |
 | PDF, video y participación | Pendiente (issue #12) |
 
-Estos documentos describen el sistema implementado. Las evidencias de P01, P05, P07, P08,
-P09 y P10 ya están en `docs/evidencias/`; quedan pendientes las de P02, P03, P04 y P06 (#9).
+Estos documentos describen el sistema implementado. Las evidencias de las diez pruebas P01–P10
+ya están en `docs/evidencias/`, con resultados y conclusiones por prueba.
 
 ### Colección de solicitudes
 
