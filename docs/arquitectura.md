@@ -151,8 +151,10 @@ Cada réplica se conecta con `application_name` igual a su slot, así que `pg_st
 
 | Nodo | Se considera saludable cuando |
 |---|---|
-| `primary` | `pg_isready` responde |
+| `primary` | `pg_isready` responde por TCP (`-h 127.0.0.1`) |
 | `replica1`, `replica2` | `pg_isready` responde **y** `pg_is_in_recovery()` devuelve `true`, es decir, sigue siendo standby y no fue promovida |
+
+El healthcheck del primario consulta por TCP y no por el socket local: con un volumen vacío la imagen arranca primero un servidor temporal que solo escucha en el socket, y `pg_isready` por socket respondería antes de que los servicios puedan conectarse por red.
 
 El healthcheck de las réplicas usa el socket local con el usuario `POSTGRES_USER`, que la imagen acepta sin clave dentro del contenedor. Por eso las réplicas reciben `POSTGRES_USER` y `POSTGRES_DB` en Compose; no inicializan nada con ellas.
 
