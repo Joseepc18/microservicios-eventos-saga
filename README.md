@@ -10,11 +10,15 @@ El punto de partida es un sistema de microservicios en Spring Boot con descubrim
 
 ## Equipo
 
-| Integrante | Responsabilidad principal en el sistema base |
-|---|---|
-| Joseepc18 | Descubrimiento, Gateway e integración con Docker Compose |
-| DayronQV | Persistencia replicada y enrutamiento de lecturas y escrituras |
-| LuisAnchundia | Microservicios de negocio y comunicación entre servicios |
+| Integrante | Contribución en este reto | Issues |
+|---|---|---|
+| Joseepc18 | Preparación del repositorio, diseño de la arquitectura de eventos, RabbitMQ y base de pagos, Saga orquestada con Outbox en `servicio-pedidos`, validación gRPC del medio de pago, pruebas P01 y P08 | #1, #2, #3, #4, #8 |
+| DayronQV | `servicio-pagos` en Go (persistencia y validación gRPC), cobros por mensajería con Outbox e idempotencia, pruebas P05, P07, P09 y P10 | #6, #7, #10 |
+| LuisAnchundia | Reserva y liberación de inventario por mensajería en `servicio-productos`, pruebas P02, P03, P04 y P06 | #5, #9 |
+
+La documentación (#11) y la entrega (#12) son de los tres. El enlace al video se agrega al cerrar la #12.
+
+En la actividad anterior, que dejó el sistema base: Joseepc18 hizo el descubrimiento, el Gateway y la integración con Docker Compose; DayronQV, la persistencia replicada y el enrutamiento de lecturas y escrituras; LuisAnchundia, los microservicios de negocio y su comunicación.
 
 ## Descripción del sistema
 
@@ -89,6 +93,18 @@ flowchart LR
 
 Otros diagramas (enrutamiento de persistencia y secuencia de la creación de un pedido) en [docs/diagrama-arquitectura.md](docs/diagrama-arquitectura.md). Decisiones de diseño, tiempos de detección de Eureka, rutas del Gateway y esquema de la base de datos en [docs/arquitectura.md](docs/arquitectura.md).
 
+### Responsabilidades, protocolos y datos
+
+| Componente | Responsabilidad | Protocolos | Datos que le pertenecen |
+|---|---|---|---|
+| `api-gateway` | Único punto de entrada HTTP | HTTP hacia los servicios, por nombre lógico de Eureka | Ninguno |
+| `servicio-pedidos` | Registra pedidos y orquesta la Saga | REST hacia productos (precio), gRPC hacia pagos (validación), RabbitMQ (reserva, cobro y liberación) | `pedidos_db`: pedidos, historial de transiciones, Outbox y mensajes procesados |
+| `servicio-productos` | Catálogo, reserva y liberación de inventario | REST (catálogo), RabbitMQ (comandos y eventos de inventario) | `productos_db`: productos, reservas, Outbox y mensajes procesados |
+| `servicio-pagos` | Valida medios de pago y procesa cobros simulados | gRPC en el puerto 9090, RabbitMQ | `pagos_db`: medios de pago, cobros, Outbox y mensajes procesados |
+| `rabbitmq` | Transporta los comandos y eventos de la Saga | AMQP: `saga.exchange` y las colas `inventario.comandos`, `pagos.comandos` y `pedidos.eventos`, cada una con su `.retry` y su `.dlq` | Mensajes en tránsito (colas durables) |
+
+Ningún servicio consulta las tablas de otro: cada uno solo accede a su propia base.
+
 ### Puertos
 
 | Componente | Puerto en el host | Cambiar en `.env` |
@@ -106,6 +122,24 @@ Otros diagramas (enrutamiento de persistencia y secuencia de la creación de un 
 | RabbitMQ (interfaz de administración) | 15672 | `RABBITMQ_UI_PORT` |
 
 Dentro de la red de Compose cada contenedor usa su puerto interno (el mismo número en las aplicaciones, `5432` en los tres nodos de PostgreSQL y `5672`/`15672` en RabbitMQ), así que cambiar un puerto del host no afecta la comunicación entre servicios.
+
+## REST, gRPC y mensajería: diferencias observadas
+
+El sistema usa los tres a propósito (el motivo está en [docs/diseno-eventos.md](docs/diseno-eventos.md#2-comunicación)). Lo que sigue sale de las pruebas con el sistema real; los tiempos son de una ejecución en una sola máquina, no promedios.
+
+| | REST (precio del producto) | gRPC (validar el medio de pago) | RabbitMQ (reserva, cobro y liberación) |
+|---|---|---|---|
+| Quién espera | `servicio-pedidos` espera la respuesta | Espera, con un plazo de 2 s | Nadie: el `202` se responde antes de que la Saga avance |
+| Contrato | JSON descrito en [docs/api.md](docs/api.md); el compilador no lo comprueba | [`pagos.proto`](proto/pagos/v1/pagos.proto) genera el cliente Java y el servidor Go; los motivos de rechazo son un enum | Sobre JSON con `eventId`, `tipo`, `fecha`, `correlationId` y `datos`, validado al consumir; un mensaje mal formado va a la DLQ (P06) |
+| Si el otro servicio cae | Mientras quede una instancia de productos, el Gateway y el balanceador reintentan los `GET` en otra; sin ninguna, `503` | P10: con Go detenido, `503` y no se crea nada. La primera solicitud tardó 2,42 s (el plazo) y la siguiente 0,06 s (sin conexión). Al volver Go, la primera respondió `202` en 0,30 s sin reiniciar pedidos | P08: con el broker detenido, `202` en 0,06 s; el comando queda en el Outbox y el pedido llega a `CONFIRMADO` 13 s después de que vuelve. P02 y P03: con el consumidor apagado el mensaje espera en la cola y se procesa en menos de 2 s al volver |
+| Entrega y repeticiones | La solicitud llega una vez o falla a la vista del cliente | Igual; la validación no cobra ni reserva, así que repetirla no tiene efectos | Al menos una vez: puede llegar repetido. P04: reenviar tres mensajes con el mismo `eventId` no cambió ni el stock ni el saldo. P05: dos fallos se recuperan solos; con un fallo persistente, tres reintentos y la DLQ |
+| Cuándo se conoce el resultado | En la misma respuesta | En la misma respuesta: decide entre `202` y `422` antes de guardar nada (P09: `422` en 0,04 s, con el motivo) | Después. Hay que consultar `GET /api/pedidos/{id}` (estado, motivo e historial); si el cobro se rechaza, la compensación devuelve el stock (P07) |
+
+Lo que se paga con cada uno:
+
+- **REST y gRPC** dan una respuesta inmediata, pero acoplan en el tiempo: si el otro servicio no contesta, no hay pedido. Por eso se usan solo para lo que hace falta antes de empezar (el precio y la validación del medio de pago).
+- **RabbitMQ con Outbox** permite aceptar el pedido aunque un participante o el broker estén caídos, y el trabajo se completa al volver. A cambio hay consistencia eventual: el `202` no dice si el pedido se confirmará (en P06 llegó a `CONFIRMADO` unos 3 s después), la entrega puede repetirse y los consumidores deben ser idempotentes.
+- **Limitación:** la Saga no tiene tiempo máximo. Si un participante no vuelve, el pedido queda en un estado intermedio (en P05, con el cobro en la DLQ, el pedido se queda en `INVENTARIO_RESERVADO`).
 
 ## Estructura del repositorio
 
