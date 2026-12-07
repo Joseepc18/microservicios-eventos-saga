@@ -238,6 +238,7 @@ Las bases y los roles tienen nombre fijo y los crea [`database/primary-init.sh`]
 |---|---|---|
 | `RABBITMQ_USER` | `saga` | Usuario único del broker: lo usan los servicios y la interfaz de administración |
 | `RABBITMQ_PASSWORD` | `cambiar_clave_rabbitmq` | Clave de ese usuario. **Reemplazar** |
+| `SPRING_RABBITMQ_LISTENER_SIMPLE_AUTO_STARTUP` *(opcional)* | `true` | Activa o pausa el consumidor de `inventario.comandos` en ambas instancias de `servicio-productos` sin detener su API REST (se usa en P02 y P03; por defecto `true`) |
 
 La interfaz de administración está en http://127.0.0.1:15672 y se entra con esas credenciales. Los servicios Java las reciben como `SPRING_RABBITMQ_HOST`, `SPRING_RABBITMQ_USERNAME` y `SPRING_RABBITMQ_PASSWORD` (ver `docker-compose.yml`). Igual que en PostgreSQL, el usuario se crea solo con el volumen vacío.
 
@@ -298,9 +299,12 @@ curl http://127.0.0.1:8080/actuator/gateway/routes   # rutas lb:// cargadas
 curl -H "Accept: application/json" http://127.0.0.1:8761/eureka/apps   # registro de Eureka en JSON
 docker compose exec -T servicio-pagos /app/servidor healthcheck
 docker compose exec -T servicio-pagos /app/servidor validar --medio mp-demo-1 --monto 1250
+docker compose exec -T rabbitmq rabbitmqctl list_queues name messages_ready messages_unacknowledged consumers
 ```
 
 En el dashboard de Eureka (http://127.0.0.1:8761) deben aparecer `API-GATEWAY`, `SERVICIO-PEDIDOS` y dos instancias de `SERVICIO-PRODUCTOS`, con instanceId `servicio-productos:productos-1` y `servicio-productos:productos-2`.
+
+En RabbitMQ (comprobado con `rabbitmqctl list_queues` o en la pestaña *Queues and Streams* de http://127.0.0.1:15672), un entorno sano muestra las nueve colas de la Saga con `inventario.comandos` en `2` consumidores (las dos instancias de `servicio-productos`), `pedidos.eventos` en `1`, `pagos.comandos` en `1`, y las colas `.retry` y `.dlq` en `0` mensajes.
 
 ### Primeras solicitudes
 
@@ -343,7 +347,7 @@ docker compose down -v     # además elimina los volúmenes: reinicio desde cero
 
 No hay que cargar nada a mano.
 
-**Productos.** Al arrancar, Flyway crea la tabla `producto` y carga estos cinco productos ([`V2__datos_de_ejemplo.sql`](servicio-productos/src/main/resources/db/migration/V2__datos_de_ejemplo.sql)). En un entorno recién creado reciben los ids 1 a 5:
+**Productos.** Al arrancar, Flyway crea la tabla `producto` y carga estos cinco productos ([`V2__datos_de_ejemplo.sql`](servicio-productos/src/main/resources/db/migration/V2__datos_de_ejemplo.sql)). [`V3__reserva_y_mensajeria.sql`](servicio-productos/src/main/resources/db/migration/V3__reserva_y_mensajeria.sql) agrega las tablas `reserva_inventario` (una reserva por pedido con estado `RESERVADA` o `LIBERADA`), `outbox` y `mensaje_procesado`. En un entorno recién creado los productos reciben los ids 1 a 5:
 
 | id | nombre | precio | stock |
 |---|---|---|---|
@@ -359,6 +363,7 @@ No hay que cargar nada a mano.
 
 ```bash
 docker compose exec primary sh -c 'psql -U "$POSTGRES_USER" -d productos_db -c "SELECT * FROM producto;"'
+docker compose exec primary sh -c 'psql -U "$POSTGRES_USER" -d productos_db -c "SELECT id, pedido_id, producto_id, cantidad, estado FROM reserva_inventario ORDER BY id;"'
 ```
 
 Los scripts de la [actividad anterior](actividad-anterior/README.md) crean además productos y pedidos de prueba en cada ejecución.
@@ -491,11 +496,28 @@ docker compose start rabbitmq    # lo recupera
 docker compose ps                # rabbitmq debe figurar (healthy)
 ```
 
-La caída del broker no cambia `/actuator/health` de los servicios Java (`management.health.rabbit.enabled=false`). El broker no interviene en `POST /pedidos`, que sigue respondiendo `202` (con `servicio-pagos` disponible): el comando queda pendiente en el outbox y se publica cuando el broker vuelve. Para ver los pendientes:
+La caída del broker no cambia `/actuator/health` de los servicios Java (`management.health.rabbit.enabled=false`). El broker no interviene en `POST /pedidos`, que sigue respondiendo `202` (con `servicio-pagos` disponible): el comando queda pendiente en el outbox y se publica cuando el broker vuelve. Para ver los pendientes y el estado de las colas:
 
 ```bash
 docker compose exec primary sh -c 'psql -U "$POSTGRES_USER" -d pedidos_db -c "SELECT id, tipo, creado_en FROM outbox WHERE enviado_en IS NULL ORDER BY id;"'
+docker compose exec -T rabbitmq rabbitmqctl list_queues name messages_ready messages_unacknowledged consumers
 ```
+
+### Consumidor de inventario (`servicio-productos`)
+
+Si se necesita detener solo el procesamiento de `inventario.comandos` sin apagar la API REST de productos (escenarios P02 y P03), se recrean las dos instancias con `SPRING_RABBITMQ_LISTENER_SIMPLE_AUTO_STARTUP=false` y luego se vuelve a `true`:
+
+```bash
+# Pausar el consumidor en ambas instancias (REST sigue respondiendo 200; inventario.comandos queda con 0 consumidores)
+SPRING_RABBITMQ_LISTENER_SIMPLE_AUTO_STARTUP=false docker compose up -d --no-deps --force-recreate servicio-productos-1 servicio-productos-2
+docker compose exec -T rabbitmq rabbitmqctl list_queues name messages_ready consumers
+
+# Reactivar el consumidor: los mensajes pendientes se drenan y los pedidos convergen
+SPRING_RABBITMQ_LISTENER_SIMPLE_AUTO_STARTUP=true docker compose up -d --no-deps --force-recreate servicio-productos-1 servicio-productos-2
+docker compose exec -T rabbitmq rabbitmqctl list_queues name messages_ready consumers
+```
+
+Para revisar mensajes descartados por formato inválido o reintentos agotados, inspeccione `inventario.comandos.dlq` en http://127.0.0.1:15672 (*Queues and Streams* → `inventario.comandos.dlq` → *Get messages* con *Ack Mode* en `Nack message requeue true` para no eliminar el mensaje) y el estado de `outbox` o `mensaje_procesado` en `productos_db`.
 
 ### Una réplica PostgreSQL
 
