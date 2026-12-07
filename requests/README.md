@@ -7,6 +7,7 @@ Ejemplos reproducibles de todas las operaciones de `servicio-productos` y `servi
 | [verificacion.http](verificacion.http) | Salud del Gateway y de los servicios, rutas `lb://`, registro de Eureka y la solicitud para comprobar el balanceo |
 | [productos.http](productos.http) | CRUD de productos |
 | [pedidos.http](pedidos.http) | Crear, consultar y listar pedidos; `X-Request-Id` |
+| [pagos.http](pagos.http) | Producto propio, aprobación, rechazos gRPC, compensación por falta de saldo y reintentos de cobro |
 | [errores.http](errores.http) | `404`, `422`, `400`, `405` y `415` de ambos servicios |
 | [servicio-caido.http](servicio-caido.http) | `503` con `servicio-productos` o `servicio-pagos` detenido (requiere detener contenedores) |
 
@@ -26,6 +27,13 @@ Ejemplos reproducibles de todas las operaciones de `servicio-productos` y `servi
 Las variables (`@gateway`, `@eureka`, etc.) están al inicio de cada archivo. Si cambiaste un puerto en `.env`, edítalo ahí. Se usa `127.0.0.1` y no `localhost` porque en Windows con Docker Desktop `localhost` puede resolver primero a IPv6 y la solicitud se queda colgada.
 
 Cada solicitud indica en un comentario el código que debe devolver (`# Esperado: 201`).
+
+En [`pagos.http`](pagos.http), ejecutar cada POST una vez y repetir el GET siguiente hasta el
+estado final indicado. `202 PENDIENTE` no garantiza aprobación: el medio sin saldo termina
+`RECHAZADO` después de liberar la reserva. Con los datos iniciales, al completar los seis
+casos se crean tres pedidos y el producto propio queda con stock `96`. Los tres rechazos
+gRPC responden `422` sin crear pedidos. Para contrastar los cobros, Outbox y reintentos,
+seguir la [consulta por pedido y correlación](../servicio-pagos/README.md#seguir-un-cobro-por-pedido-y-correlación).
 
 ## Notas
 
@@ -68,3 +76,24 @@ docker compose exec -T servicio-pagos /app/servidor healthcheck
 # Validación de medio de pago (otros casos y medios de prueba en servicio-pagos/README.md)
 docker compose exec -T servicio-pagos /app/servidor validar --medio mp-demo-1 --monto 1250
 ```
+
+`1250` son centavos (`12.50`); `valido=true` no descuenta ni reserva saldo. La respuesta
+incluye también `motivo`. Para comprobar rechazos del contrato:
+
+```bash
+docker compose exec -T servicio-pagos /app/servidor validar --medio mp-inexistente --monto 1250
+docker compose exec -T servicio-pagos /app/servidor validar --medio mp-inactivo --monto 1250
+docker compose exec -T servicio-pagos /app/servidor validar --medio mp-demo-1 --monto 1000001
+docker compose exec -T servicio-pagos /app/servidor validar --medio mp-sin-saldo --monto 1250
+```
+
+Los tres primeros devuelven `valido=false` con motivos `MEDIO_PAGO_INEXISTENTE`,
+`MEDIO_PAGO_INACTIVO` y `MONTO_SUPERA_LIMITE` (con prefijo `MOTIVO_RECHAZO_`). El último
+devuelve `valido=true`: el saldo se comprueba después, al cobrar. El cliente termina con
+código `0` tanto para `true` como para `false`; hay que revisar el JSON. Un error de llamada,
+como un monto negativo (`--monto -1`), termina con código `1` y `InvalidArgument`.
+
+Estos comandos realizan gRPC desde el propio contenedor, sin pasar por el Gateway ni instalar
+Go o grpcurl. Para ejercitar el **cliente Java** que transforma los rechazos en `422`, usar
+`pagos.http` o [P09](../scripts/p09-grpc.sh). El caso `503` con Go detenido y su recuperación
+están en [servicio-caido.http](servicio-caido.http) y [P10](../scripts/p10-go-caido.sh).

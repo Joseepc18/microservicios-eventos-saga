@@ -1,0 +1,119 @@
+# Casos de pagos a través del Gateway: la validación es gRPC y el cobro es por RabbitMQ.
+# Precondición: los diez contenedores saludables, consumidores activos y medios de ejemplo
+# de servicio-pagos sin modificar. Los casos aprobados necesitan saldo suficiente.
+# Ejecutar de arriba hacia abajo. Repetir cada GET de pedido hasta el estado final indicado
+# antes de seguir; no repetir el POST para consultar el resultado.
+# Esta colección crea un producto propio de precio 10.00 y stock 100; no asume ids existentes.
+# El catálogo lee réplicas: si un GET aún devuelve 404 o stock anterior, esperar y repetir el GET.
+# Cada repetición crea otro producto y nuevos pedidos; reiniciar Go no restaura saldos.
+# Referencias de respuesta de VS Code REST Client; en IntelliJ reemplazar los ids a mano.
+
+@gateway = http://127.0.0.1:8080
+
+### Crear el producto para todos los casos siguientes
+# @name crearProductoPagos
+# Esperado: 201
+POST {{gateway}}/api/productos
+Content-Type: application/json
+
+{
+  "nombre": "Verificacion de pagos",
+  "descripcion": "Casos gRPC y cobros por mensajeria de la issue 11",
+  "precio": 10.00,
+  "stock": 100
+}
+
+### Medio válido: se aceptan 2 unidades (2000 centavos); 202 no es aún un cobro aprobado
+# @name pagoAprobado
+# Esperado: 202
+POST {{gateway}}/api/pedidos
+Content-Type: application/json
+X-Request-Id: docs-pagos-aprobado
+
+{
+  "productoId": {{crearProductoPagos.response.body.$.id}},
+  "cantidad": 2,
+  "medioPagoId": "mp-demo-1"
+}
+
+### Repetir hasta CONFIRMADO; conservar correlationId para consultar logs y pagos_db
+# Esperado: 200
+GET {{gateway}}/api/pedidos/{{pagoAprobado.response.body.$.id}}?consistencia=fuerte
+
+### Medio inexistente: rechazo gRPC, sin pedido ni reserva ni cobro
+# Esperado: 422
+POST {{gateway}}/api/pedidos
+Content-Type: application/json
+X-Request-Id: docs-pagos-inexistente
+
+{
+  "productoId": {{crearProductoPagos.response.body.$.id}},
+  "cantidad": 2,
+  "medioPagoId": "mp-inexistente"
+}
+
+### Medio inactivo: rechazo gRPC, sin iniciar la Saga
+# Esperado: 422
+POST {{gateway}}/api/pedidos
+Content-Type: application/json
+X-Request-Id: docs-pagos-inactivo
+
+{
+  "productoId": {{crearProductoPagos.response.body.$.id}},
+  "cantidad": 2,
+  "medioPagoId": "mp-inactivo"
+}
+
+### Sobre límite: 1001 unidades x 10.00 = 1001000 centavos, mayor que 1000000
+# gRPC rechaza antes de reservar; no se alcanza la comprobación de stock por mensajería.
+# Esperado: 422
+POST {{gateway}}/api/pedidos
+Content-Type: application/json
+X-Request-Id: docs-pagos-limite
+
+{
+  "productoId": {{crearProductoPagos.response.body.$.id}},
+  "cantidad": 1001,
+  "medioPagoId": "mp-demo-1"
+}
+
+### Sin saldo: gRPC sí valida; después el cobro se rechaza por mensajería y compensa
+# @name pagoSinSaldo
+# Esperado: 202
+POST {{gateway}}/api/pedidos
+Content-Type: application/json
+X-Request-Id: docs-pagos-sin-saldo
+
+{
+  "productoId": {{crearProductoPagos.response.body.$.id}},
+  "cantidad": 2,
+  "medioPagoId": "mp-sin-saldo"
+}
+
+### Repetir hasta RECHAZADO, motivo Saldo insuficiente; el historial incluye COMPENSANDO
+# Esperado: 200
+GET {{gateway}}/api/pedidos/{{pagoSinSaldo.response.body.$.id}}?consistencia=fuerte
+
+### Fallo transitorio: dos fallos y aprobación en la tercera entrega (dos esperas de 5 s)
+# @name pagoTransitorio
+# Esperado: 202
+POST {{gateway}}/api/pedidos
+Content-Type: application/json
+X-Request-Id: docs-pagos-transitorio
+
+{
+  "productoId": {{crearProductoPagos.response.body.$.id}},
+  "cantidad": 2,
+  "medioPagoId": "mp-fallo-transitorio"
+}
+
+### Repetir hasta CONFIRMADO; hay un solo cobro y descuento de saldo pese a los reintentos
+# Esperado: 200
+GET {{gateway}}/api/pedidos/{{pagoTransitorio.response.body.$.id}}?consistencia=fuerte
+
+### Stock final: 96 (100 - 2 aprobadas - 2 transitorias; las 2 rechazadas se liberaron)
+# Esperado: 200
+GET {{gateway}}/api/productos/{{crearProductoPagos.response.body.$.id}}
+
+# Caída de Go y recuperación: ver servicio-caido.http y scripts/p10-go-caido.sh.
+# Pruebas automáticas con aserciones y datos propios: P05, P07, P09 y P10 en scripts/.
