@@ -1,6 +1,6 @@
 # Diseño de la arquitectura orientada a eventos
 
-Estado: **implementado**. Están hechas la infraestructura base, `servicio-pedidos` (cliente gRPC de validación con `422` y `503`, Saga orquestada, Outbox, consumo idempotente, reintentos y DLQ), `servicio-productos` (reserva y liberación de inventario por mensajería, Outbox con `FOR UPDATE SKIP LOCKED`, consumo idempotente, reintentos, DLQ y retiro de `PATCH /stock*`), `servicio-pagos` en Go (validación gRPC, cobros por mensajería, Outbox e idempotencia) y las diez pruebas P01–P10 con sus evidencias. Quedan pendientes los entregables finales (#11 y #12). El contrato está en [`proto/pagos/v1/pagos.proto`](../proto/pagos/v1/pagos.proto); [datos, comandos y pruebas de pagos](../servicio-pagos/README.md).
+Estado: **implementado**. Están hechas la infraestructura base, `servicio-pedidos` (cliente gRPC de validación con `422` y `503`, Saga orquestada, Outbox, consumo idempotente, reintentos y DLQ), `servicio-productos` (reserva y liberación de inventario por mensajería, Outbox con `FOR UPDATE SKIP LOCKED`, consumo idempotente, reintentos, DLQ y retiro de `PATCH /stock*`), `servicio-pagos` en Go (validación gRPC, cobros por mensajería, Outbox e idempotencia) y las diez pruebas P01–P10 con sus evidencias. La documentación y la entrega final (#11 y #12) están completas. El contrato está en [`proto/pagos/v1/pagos.proto`](../proto/pagos/v1/pagos.proto); [datos, comandos y pruebas de pagos](../servicio-pagos/README.md).
 
 ## 1. Proceso de negocio
 
