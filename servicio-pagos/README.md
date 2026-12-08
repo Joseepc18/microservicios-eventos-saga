@@ -110,13 +110,17 @@ El contador no se reinicia al reiniciar el servicio. No se consume durante la va
 
 Al crear un pedido por el Gateway (`POST /api/pedidos`), `servicio-pedidos` valida el medio de pago
 por gRPC, `servicio-productos` reserva inventario y `servicio-pagos` procesa el cobro automáticamente.
-Para probar duplicados o DLQ a mano se pueden usar los [eventos manuales](../docs/api.md#publicar-a-mano-los-eventos-de-respuesta).
+La colección [`requests/pagos.http`](../requests/pagos.http) recorre aprobación, rechazos gRPC,
+compensación y reintentos con un producto propio. Para comprobar duplicados o mensajes no
+procesables están [P04](../scripts/p04-duplicado-event-id.sh) y
+[P06 (DLQ de inventario)](../scripts/p06-mensaje-dlq.sh);
+[P05](../scripts/p05-reintentos.sh) también comprueba el agotamiento de reintentos de pagos.
 Los duplicados, reintentos y DLQ también se prueban en un vhost aislado en la suite de integración.
 
 ```bash
 docker compose exec -T rabbitmq rabbitmqctl list_queues name messages consumers
-docker compose exec -T primary psql -U admin -d pagos_db -c "SELECT pedido_id, estado, motivo, monto_centavos FROM cobro ORDER BY id;"
-docker compose exec -T primary psql -U admin -d pagos_db -c "SELECT tipo, event_id, enviado_en FROM outbox ORDER BY id;"
+docker compose exec -T primary sh -c 'psql -U "$POSTGRES_USER" -d pagos_db -c "SELECT pedido_id, estado, motivo, monto_centavos FROM cobro ORDER BY id;"'
+docker compose exec -T primary sh -c 'psql -U "$POSTGRES_USER" -d pagos_db -c "SELECT tipo, event_id, enviado_en FROM outbox ORDER BY id;"'
 docker compose logs servicio-pagos
 ```
 
@@ -135,6 +139,48 @@ docker compose logs --since 1m servicio-pagos
 Los logs deben volver a indicar `Mensajería de pagos conectada` sin reiniciar pagos. La salud
 sí depende de PostgreSQL, porque se necesita para validar y cobrar. Las colas, cobros, registros
 de idempotencia y outbox se conservan; la limpieza de históricos queda fuera de este laboratorio.
+
+### Seguir un cobro por pedido y correlación
+
+Copiar el `id` y `correlationId` del pedido creado por REST. El primero relaciona el pedido con
+su cobro; la correlación permite seguir gRPC y los mensajes de la misma Saga. Cada mensaje
+tiene además su propio `eventId`, que no debe confundirse con el `id` o `correlationId`
+del pedido ni regenerarse al reenviar una entrega duplicada.
+
+Desde la raíz, sustituir `1` por ese `id`. Las consultas son de diagnóstico administrativo;
+los servicios siguen accediendo solo a su propia base y con su propio rol:
+
+```bash
+docker compose exec -T primary sh -c 'psql -U "$POSTGRES_USER" -d pagos_db -c "SELECT pedido_id, estado, motivo, monto_centavos, correlation_id FROM cobro WHERE pedido_id=1;"'
+
+docker compose exec -T primary sh -c 'psql -U "$POSTGRES_USER" -d pagos_db -c "SELECT pedido_id, fallos FROM intento_cobro WHERE pedido_id=1;"'
+
+docker compose exec -T primary sh -c 'psql -U "$POSTGRES_USER" -d pagos_db -c "SELECT event_id, tipo, correlation_id, procesado_en FROM mensaje_procesado ORDER BY procesado_en;"'
+
+docker compose exec -T primary sh -c 'psql -U "$POSTGRES_USER" -d pagos_db -c "SELECT tipo, event_id, correlation_id, enviado_en FROM outbox ORDER BY id;"'
+
+# Reemplazar el UUID por el correlationId real (en PowerShell: Select-String en lugar de grep).
+docker compose logs --no-log-prefix servicio-pedidos servicio-productos-1 servicio-productos-2 servicio-pagos | grep 'UUID_DEL_PEDIDO'
+```
+
+| Caso terminado | Qué comprobar en `pagos_db` y en el pedido |
+|---|---|
+| Aprobación | Un `cobro` `APROBADO`, saldo descontado una vez y `pago.evento.aprobado` enviado; pedido `CONFIRMADO` |
+| Saldo insuficiente | Un `cobro` `RECHAZADO`, saldo intacto y `pago.evento.rechazado` enviado; pedido `RECHAZADO` tras compensar |
+| Dos fallos simulados | `intento_cobro.fallos=2` y, después de las esperas, un solo cobro aprobado; los intentos no descuentan saldo |
+| Rechazo gRPC o Go caído antes de crear | No hay pedido ni cobro ni Outbox nuevo de esa solicitud; `422` o `503` respectivamente |
+
+`mensaje_procesado` registra el **comando entrante**; `outbox` contiene una **respuesta** con
+otro `eventId` y la misma correlación. Un `enviado_en` no nulo indica confirmación de publicación,
+no que pedidos haya consumido el evento. Durante un fallo transitorio el contador puede existir
+sin cobro ni mensaje procesado exitoso: eso permite reintentar sin registrar un cobro falso.
+
+Si se alcanza la DLQ, revisar el error, `x-intentos` y `x-death` sin eliminar el mensaje
+([inspección de RabbitMQ](../requests/README.md#rabbitmq-colas-consumidores-y-dlq)). Corregir
+la causa antes de reenviar el comando; no publicar un `pago.evento.aprobado` manual para cerrar
+el pedido. El servicio no redespacha la DLQ automáticamente y la Saga no tiene timeout.
+P05 documenta una [recuperación asistida](../docs/evidencias/P05/README.md) desde el Outbox
+original, conservando el `eventId` y sin purgar la copia de diagnóstico de la DLQ.
 
 ## Invocar gRPC y reproducir los rechazos
 
@@ -164,6 +210,12 @@ con más de 64 caracteres o monto negativo recibe `INVALID_ARGUMENT`. Un fallo d
 recibe `UNAVAILABLE`; la cancelación y el timeout se propagan como `CANCELLED` y
 `DEADLINE_EXCEEDED`. No se devuelve éxito si no se pudo consultar la base.
 El `correlationId`, el monto y el resultado aparecen en logs JSON.
+
+El cliente `validar` imprime JSON con ambos campos, por ejemplo
+`{"valido":true,"motivo":"MOTIVO_RECHAZO_NO_ESPECIFICADO"}`. Su código de salida es `0`
+para cualquier respuesta de negocio, incluso `valido=false`: no usar solo el código de salida
+para decidir si el medio es válido. Una llamada con `--monto -1` devuelve `InvalidArgument`
+y código `1`; un fallo de conexión también termina con `1`.
 
 Con grpcurl instalado, desde la raíz del repositorio (Bash):
 

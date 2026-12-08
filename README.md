@@ -13,7 +13,7 @@ El punto de partida es un sistema de microservicios en Spring Boot con descubrim
 | Integrante | Contribución en este reto | Issues |
 |---|---|---|
 | Joseepc18 | Preparación del repositorio, diseño de la arquitectura de eventos, RabbitMQ y base de pagos, Saga orquestada con Outbox en `servicio-pedidos`, validación gRPC del medio de pago, pruebas P01 y P08 | #1, #2, #3, #4, #8 |
-| DayronQV | `servicio-pagos` en Go (persistencia y validación gRPC), cobros por mensajería con Outbox e idempotencia, pruebas P05, P07, P09 y P10 | #6, #7, #10 |
+| DayronQV | `servicio-pagos` en Go (persistencia y validación gRPC), cobros por mensajería con Outbox e idempotencia, pruebas P05, P07, P09 y P10; documentación de pagos | #6, #7, #10, #11 (pagos) |
 | LuisAnchundia | Reserva y liberación de inventario por mensajería en `servicio-productos`, pruebas P02, P03, P04 y P06 | #5, #9 |
 
 La documentación (#11) y la entrega (#12) son de los tres. El enlace al video se agrega al cerrar la #12.
@@ -100,7 +100,7 @@ Otros diagramas (enrutamiento de persistencia y secuencia de la creación de un 
 | `api-gateway` | Único punto de entrada HTTP | HTTP hacia los servicios, por nombre lógico de Eureka | Ninguno |
 | `servicio-pedidos` | Registra pedidos y orquesta la Saga | REST hacia productos (precio), gRPC hacia pagos (validación), RabbitMQ (reserva, cobro y liberación) | `pedidos_db`: pedidos, historial de transiciones, Outbox y mensajes procesados |
 | `servicio-productos` | Catálogo, reserva y liberación de inventario | REST (catálogo), RabbitMQ (comandos y eventos de inventario) | `productos_db`: productos, reservas, Outbox y mensajes procesados |
-| `servicio-pagos` | Valida medios de pago y procesa cobros simulados | gRPC en el puerto 9090, RabbitMQ | `pagos_db`: medios de pago, cobros, Outbox y mensajes procesados |
+| `servicio-pagos` | Valida medios de pago y procesa cobros simulados | gRPC en el puerto 9090, RabbitMQ | `pagos_db`: medios de pago, cobros, intentos transitorios, Outbox y mensajes procesados |
 | `rabbitmq` | Transporta los comandos y eventos de la Saga | AMQP: `saga.exchange` y las colas `inventario.comandos`, `pagos.comandos` y `pedidos.eventos`, cada una con su `.retry` y su `.dlq` | Mensajes en tránsito (colas durables) |
 
 Ningún servicio consulta las tablas de otro: cada uno solo accede a su propia base.
@@ -250,6 +250,16 @@ La interfaz de administración está en http://127.0.0.1:15672 y se entra con es
 
 Si la variable no está en `.env`, se usa ese mismo valor. El deadline (2 s, `pagos.client.deadline`) está en el `application.yml` de `servicio-pedidos`.
 
+El contrato es [`pagos.v1.ValidacionPagos/ValidarMedioPago`](proto/pagos/v1/pagos.proto).
+Recibe el medio de pago, el total en **centavos enteros** (`1250` equivale a `12.50`) y
+el `correlationId`; devuelve `valido` y `motivo`. Una respuesta `valido=false` es una llamada
+gRPC correcta con rechazo de negocio: Java la convierte en `422`. Un error de transporte
+o un deadline agotado se convierte en `503`, sin crear pedido ni Outbox.
+
+El cliente incluido en el contenedor permite [probar todos los motivos sin instalar herramientas](servicio-pagos/README.md#invocar-grpc-y-reproducir-los-rechazos).
+`PAGOS_GRPC_PORT` cambia el acceso desde el host; no cambia `servicio-pagos:9090` entre contenedores.
+No existe una API REST de pagos ni una ruta `/api/pagos` en el Gateway.
+
 ### Puertos publicados en el host
 
 | Variable | Valor del ejemplo | Qué es |
@@ -359,6 +369,23 @@ No hay que cargar nada a mano.
 
 **Pedidos.** La tabla `pedido` (la crea [`V1__crear_tabla_pedido.sql`](servicio-pedidos/src/main/resources/db/migration/V1__crear_tabla_pedido.sql)) empieza vacía; los pedidos se crean con `POST /api/pedidos`, que valida el medio de pago contra `servicio-pagos`. [`V2__saga_orquestada.sql`](servicio-pedidos/src/main/resources/db/migration/V2__saga_orquestada.sql) agrega los datos de la Saga, el historial, el outbox y el registro de mensajes procesados; se aplica sola sobre una base existente.
 
+**Pagos.** El binario Go aplica sus [migraciones](servicio-pagos/internal/persistencia/migraciones/)
+al arrancar y carga estos medios una sola vez. Todos tienen límite de `1000000` centavos
+(`10000.00`) por operación:
+
+| Medio | Validación gRPC dentro del límite | Resultado del cobro por RabbitMQ |
+|---|---|---|
+| `mp-demo-1` | Válido | Aprueba si conserva saldo suficiente; saldo inicial `5000000` centavos |
+| `mp-inactivo` | Rechazado | No se inicia la Saga por el Gateway |
+| `mp-sin-saldo` | Válido | Rechaza por saldo insuficiente; la Saga libera inventario y termina `RECHAZADO` |
+| `mp-fallo-transitorio` | Válido | Falla los dos primeros intentos de cada pedido y permite el tercero si hay saldo |
+
+Validar no comprueba ni reserva saldo y tampoco consume los fallos simulados. `202 PENDIENTE`
+significa que empezó la Saga: consultar el pedido hasta `CONFIRMADO` o `RECHAZADO`.
+Reiniciar pagos no repone saldos ni borra los intentos. La colección
+[`requests/pagos.http`](requests/pagos.http) crea su propio producto y permite comprobar
+aprobación, rechazos previos, compensación y reintentos sin asumir un producto existente.
+
 **Bases de datos.** Para consultar a mano (dentro del contenedor, `psql` no pide clave):
 
 ```bash
@@ -370,7 +397,7 @@ Los scripts de la [actividad anterior](actividad-anterior/README.md) crean adem�
 
 ## Pruebas y compilación
 
-### Compilar y ejecutar las pruebas unitarias
+### Compilar y ejecutar las pruebas Java
 
 Solo hace falta Java 21. Las pruebas no usan Docker ni PostgreSQL. Desde la raíz del repositorio:
 
@@ -389,6 +416,16 @@ Compilar o ejecutar un solo módulo, o construir su imagen (el contexto de build
 java -jar discovery-server/target/discovery-server-*.jar
 docker build -f discovery-server/Dockerfile -t discovery-server .
 ```
+
+### Pruebas de pagos en Go
+
+Maven no ejecuta las pruebas de `servicio-pagos`. Con Go 1.27, desde `servicio-pagos/`,
+se usan `go test ./...` y `go vet ./...`. Las pruebas que necesitan PostgreSQL o RabbitMQ
+se omiten si no están habilitadas sus variables de integración: una ejecución unitaria
+correcta no demuestra por sí sola el cobro con esas dependencias.
+La [guía del servicio](servicio-pagos/README.md#pruebas) incluye el comando Docker que
+ejecuta la suite con ambas dependencias reales y el detector de carreras, sin instalar Go
+en el host. Para verificar Java → Go y la Saga completa, usar P05, P07, P09 y P10.
 
 ### Pruebas experimentales P01-P10
 
@@ -487,6 +524,19 @@ docker compose ps                      # servicio-pagos debe figurar (healthy)
 ```
 
 Mientras no responda (o si supera el deadline de 2 s, o devuelve un error gRPC), `POST /pedidos` responde `503` sin guardar el pedido ni su comando; las consultas de pedidos y el resto de la Saga siguen funcionando. Cuando vuelve, `servicio-pedidos` se reconecta sin reiniciarse; la primera solicitud puede responder todavía `503`.
+
+Que pagos figure `healthy` comprueba gRPC y PostgreSQL, pero no el consumo de RabbitMQ.
+Para diagnosticar un pedido que sigue pendiente, revisar además `pagos.comandos` (un consumidor),
+sus colas `.retry` y `.dlq`, los logs y los registros de [pagos por pedido y correlación](servicio-pagos/README.md#seguir-un-cobro-por-pedido-y-correlación).
+Un outbox enviado confirma la publicación, no la finalización de la Saga.
+
+Los fallos transitorios admiten tres reintentos, con 5 s de espera por reintento; un rechazo
+por saldo insuficiente compensa sin reintentos. Si el comando agota los intentos y llega a
+DLQ, no hay recuperación automática de esa Saga: corregir la causa e inspeccionar el mensaje
+antes de reenviarlo. [P05](docs/evidencias/P05/README.md) muestra una recuperación asistida
+conservando el comando original. [P07](docs/evidencias/P07/README.md),
+[P09](docs/evidencias/P09/README.md) y [P10](docs/evidencias/P10/README.md) documentan
+compensación, validación y caída de Go, respectivamente.
 
 ### RabbitMQ
 
@@ -599,6 +649,8 @@ Ejemplos de todas las operaciones a través del Gateway, con casos de error y ve
 - Sin failover del primario PostgreSQL ni transacciones distribuidas: la consistencia entre servicios es eventual, mediante la Saga.
 - La Saga no tiene timeout.
 - La validación del medio de pago no reserva saldo: puede dejar de haber fondos antes del cobro, y entonces se compensa.
+- Los pagos son simulados, sin integración bancaria. gRPC usa HTTP/2 sin TLS en este laboratorio.
+- Un comando agotado en DLQ requiere intervención; no hay un redespacho automático desde DLQ ni timeout de Saga que cierre ese pedido.
 - El Gateway no tiene autenticación y Eureka es un servidor único, sin alta disponibilidad: es un laboratorio, no un despliegue de producción.
 - La replicación es asíncrona: una lectura ordinaria puede no ver una escritura reciente (por eso existen las lecturas críticas).
 - La retención de WAL por slots puede acumular espacio en el primario mientras una réplica está caída (tope: 1 GB).
