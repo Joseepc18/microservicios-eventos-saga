@@ -16,7 +16,7 @@ El punto de partida es un sistema de microservicios en Spring Boot con descubrim
 | DayronQV | `servicio-pagos` en Go (persistencia y validación gRPC), cobros por mensajería con Outbox e idempotencia, pruebas P05, P07, P09 y P10; documentación de pagos | #6, #7, #10, #11 (pagos) |
 | LuisAnchundia | Reserva y liberación de inventario por mensajería en `servicio-productos`, pruebas P02, P03, P04 y P06 | #5, #9 |
 
-La documentación (#11) y la entrega (#12) son de los tres. El enlace al video se agrega al cerrar la #12.
+La documentación (#11) y la entrega (#12) son de los tres. Video de la entrega: [enlace](https://drive.google.com/file/d/1XXLAioPeyZ9-QTZc2MGaS2HyqDDfqI9k/view?usp=sharing).
 
 En la actividad anterior, que dejó el sistema base: Joseepc18 hizo el descubrimiento, el Gateway y la integración con Docker Compose; DayronQV, la persistencia replicada y el enrutamiento de lecturas y escrituras; LuisAnchundia, los microservicios de negocio y su comunicación.
 
@@ -635,7 +635,8 @@ También es necesario si el entorno se creó antes de este esquema de bases y ro
 | Evidencias P01–P10 | [docs/evidencias/](docs/evidencias/) |
 | Material de referencia | [Pruebas de replicación PostgreSQL](docs/referencia/pg-pruebas-replicacion.md) y [Replicación y sincronización en PostgreSQL](docs/referencia/replicacion-y-sincronizacion.md) |
 | Actividad anterior (plan, informe P01-P08, evidencias y scripts) | [actividad-anterior/](actividad-anterior/README.md) |
-| PDF, video y participación | Pendiente (issue #12) |
+| Video de la entrega | [Enlace](https://drive.google.com/file/d/1XXLAioPeyZ9-QTZc2MGaS2HyqDDfqI9k/view?usp=sharing) |
+| PDF y participación | Pendiente (issue #12) |
 
 Estos documentos describen el sistema implementado. Las evidencias de las diez pruebas P01–P10
 ya están en `docs/evidencias/`, con resultados y conclusiones por prueba.
